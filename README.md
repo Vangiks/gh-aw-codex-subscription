@@ -39,7 +39,66 @@ python3 smoke.py --home "${CODEX_HOME:-$HOME/.codex}"
 дополнительных системных инструкций `gh-aw` и сетевого экрана AWF.
 Не используйте личный каталог Codex для runner.
 
-## 2. Первый запуск GitHub Actions на локальной машине
+## 2. Docker Compose: одно задание на локальном runner
+
+Нужны Docker с Compose v2 или новее **на Linux x86_64** и `gh` с правами
+администратора приватного репозитория. Туннель и публичные порты не нужны.
+Образ собирается локально из официального GitHub Actions Runner и закреплённых
+версий Codex и Compose. `gh aw` нужен только для перекомпиляции workflow.
+
+**Граница доверия:** используйте отдельную VM и приватный репозиторий,
+в котором доверяете всем авторам workflows. Не используйте общий runner
+OpenHands. Контейнер `codex` для входа и проверки непривилегированный.
+Только `start` запускает контейнер `runner` с `privileged: true`: вложенный
+Docker нужен для AWF и MCP. У него нет сокета Docker хоста, но привилегированный
+контейнер нельзя считать надёжной границей изоляции от Docker-хоста.
+Метки маршрутизируют задания, но **не** ограничивают доступ одним workflow.
+
+Из корня проекта:
+
+```bash
+bash local.sh build
+bash local.sh login --browser  # откройте ссылку из терминала на этой машине
+bash local.sh status      # ожидается Logged in using ChatGPT
+bash local.sh smoke       # необязательно: один реальный запрос без AWF
+```
+
+При `--browser` не нужен Device Code Login. На время входа Docker публикует
+только `127.0.0.1:1455` для возврата из браузера в Codex. Если порт занят,
+освободите его или используйте `bash local.sh login` для входа по коду устройства
+(удобно на VPS). Предыдущий незавершённый вход прервите через `Ctrl+C`.
+Не передавайте ссылку или код в чат.
+Сессия живёт в именованном томе `session`, а не в `~/.codex` хоста
+или GitHub Secrets. Не запускайте несколько runner с одной сессией.
+`docker compose down -v` удалит и этот том.
+
+Когда проверенный `.lock.yml` опубликован в основной ветке, выполните:
+
+```bash
+# Терминал 1. Оставить открытым до завершения задания.
+bash local.sh start Vangiks/gh-aw-codex-subscription
+```
+
+Скрипт проверяет видимость репозитория, состояние workflow и авторизацию.
+`gh` на хосте запрашивает одноразовую конфигурацию GitHub Runner (JIT)
+и передаёт её через stdin. Токен пользователя GitHub в контейнер не передаётся.
+Дождитесь `Listening for Jobs`, затем запустите в другом терминале:
+
+```bash
+gh workflow run subscription-smoke.lock.yml --repo Vangiks/gh-aw-codex-subscription
+gh run list --repo Vangiks/gh-aw-codex-subscription --workflow subscription-smoke.lock.yml --limit 1
+# gh run watch RUN_ID --repo Vangiks/gh-aw-codex-subscription --exit-status
+```
+
+Проверьте вывод `agent → Run Codex with ChatGPT login`, а не только общий
+статус. Пропущенный шаг не считается успехом. После одного задания GitHub
+удаляет регистрацию, Compose удаляет контейнер и анонимный диск внутреннего
+Docker. Для следующего задания повторите `start`. Если запуск прерван
+до получения задания, проверьте `Settings → Actions → Runners` и удалите
+оставшуюся отключённую регистрацию `codex-subscription-local`, прежде чем
+пробовать снова. Не используйте `docker compose up` вместо скрипта.
+
+## 3. Альтернатива: установка непосредственно в Linux VM
 
 Используйте **отдельную Linux VM и доверенный приватный репозиторий**.
 Не регистрируйте runner под основным пользователем рабочей станции или в

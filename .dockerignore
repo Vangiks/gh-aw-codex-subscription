@@ -1,0 +1,5 @@
+**
+!runner.sh
+!smoke.py
+!.github/workflows/subscription-smoke.md
+!.github/workflows/shared/codex-subscription.md

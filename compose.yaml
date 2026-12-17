@@ -1,0 +1,32 @@
+name: gh-aw-codex-subscription
+
+services:
+  codex:
+    image: gh-aw-codex-subscription:local
+    pull_policy: never
+    build: .
+    platform: linux/amd64
+    init: true
+    logging:
+      driver: none
+    volumes:
+      - session:/var/lib/gh-aw-codex
+    security_opt:
+      - no-new-privileges:true
+    cap_drop: [ALL]
+
+  runner:
+    profiles: [actions]
+    image: gh-aw-codex-subscription:local
+    pull_policy: never
+    platform: linux/amd64
+    init: true
+    privileged: true
+    command: [listen]
+    volumes:
+      - session:/var/lib/gh-aw-codex
+      # Anonymous: removed with `compose run --rm`, never the host daemon.
+      - /var/lib/docker
+
+volumes:
+  session:
