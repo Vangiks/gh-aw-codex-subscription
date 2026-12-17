@@ -1,0 +1,6 @@
+__pycache__/
+.codex/
+auth.json
+.credentials*
+.runner
+_work/
