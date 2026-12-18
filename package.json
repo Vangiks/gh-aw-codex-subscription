@@ -12,7 +12,7 @@
     "build": "node src/cli.ts build",
     "check:workspace": "node tests/workspace.ts",
     "check:workflow": "node tests/workflow.ts",
-    "e2e": "node src/e2e.ts",
+    "e2e": "node scripts/e2e.ts",
     "setup": "node src/cli.ts setup",
     "login": "node src/cli.ts login",
     "doctor": "node src/cli.ts doctor",

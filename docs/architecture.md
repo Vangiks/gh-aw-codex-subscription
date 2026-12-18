@@ -28,7 +28,7 @@ flowchart TB
     RUNNER["src/runner.ts — JIT-регистрация runner и кэш зависимостей"]
     AUTH["src/auth.ts — login, status и preview под блокировкой сессии"]
     SANDBOX["src/sandbox.ts — брокер одноразовых контейнеров codex-exec-server"]
-    E2E["src/e2e.ts — синхронизация и проверка на приватном E2E-стенде"]
+    E2E["scripts/e2e.ts — синхронизация и проверка на приватном E2E-стенде"]
     DOCKER["Dockerfile + entrypoint.sh + docker-compose.yaml"]
     DIST["engine/codex-subscription.md — сгенерированный переносимый движок"]
   end
@@ -52,7 +52,7 @@ flowchart TB
 - **[src/auth.ts](../src/auth.ts)** — операции внутри непривилегированного контейнера `codex`: интерактивный вход (`login` с `--device-auth` и `login-browser` с прозрачным TCP-пробросом `0.0.0.0:1456 -> 127.0.0.1:1455` для OAuth callback без чтения и логирования трафика), проверка статуса сессии (`status`) и локальный запуск промпта без Actions (`preview`).
 - **[src/sandbox.ts](../src/sandbox.ts)** — брокер изолированного чтения файлов и Git. При старте контейнера `runner` создаёт минимальный rootfs-образ `codex-exec-sandbox:local` и открывает Unix-сокет `/run/gh-aw-codex-exec/broker.sock`. По запросу движка проверяет путь `GITHUB_WORKSPACE` и отсутствие активных токенов в `.git/config`, после чего запускает одноразовый контейнер с `codex-exec-server` без сети и без доступа к сессии.
 - **[entrypoint.sh](../entrypoint.sh)** (`subscription-runner`), **[Dockerfile](../Dockerfile)** и **[docker-compose.yaml](../docker-compose.yaml)** — единый локальный образ на базе `ghcr.io/actions/actions-runner` с полным дистрибутивом Codex CLI (`codex`, `codex-code-mode-host`, `codex-exec-server`), статическим Docker Engine и плагином Compose. В `entrypoint.sh` любой запуск захватывает неблокирующий `flock` на `/var/lib/gh-aw-codex`, исключая параллельное использование одной сессии.
-- **[src/e2e.ts](../src/e2e.ts)** — инструмент живого интеграционного тестирования локальных правок движка на отдельном приватном репозитории `OWNER/gh-aw-codex-subscription-e2e`.
+- **[scripts/e2e.ts](../scripts/e2e.ts)** — инструмент живого интеграционного тестирования локальных правок движка на отдельном приватном репозитории `OWNER/gh-aw-codex-subscription-e2e`.
 
 ---
 
@@ -306,7 +306,7 @@ flowchart LR
 
 ## 8. Архитектура E2E-стенда (`pnpm e2e`)
 
-Чтобы проверять локальные (в том числе незакоммиченные) изменения движка в реальных GitHub Actions без публикации релизов и без загрязнения истории основного репозитория, используется модуль [src/e2e.ts](../src/e2e.ts) и отдельный приватный стенд `OWNER/gh-aw-codex-subscription-e2e`.
+Чтобы проверять локальные (в том числе незакоммиченные) изменения движка в реальных GitHub Actions без публикации релизов и без загрязнения истории основного репозитория, используется модуль [scripts/e2e.ts](../scripts/e2e.ts) и отдельный приватный стенд `OWNER/gh-aw-codex-subscription-e2e`.
 
 ```mermaid
 flowchart LR

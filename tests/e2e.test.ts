@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkTarget, scenarios, verify } from "../src/e2e.ts";
+import { checkTarget, scenarios, verify } from "../scripts/e2e.ts";
 
 test("sync is restricted to the bound private test project owned by the active user", () => {
   const repo = "user/gh-aw-codex-subscription-e2e";
