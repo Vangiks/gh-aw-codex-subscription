@@ -26,13 +26,13 @@ handled natively by Codex.
 ## Usage in GitHub Actions
 
 Import the distributable engine file pinned to a release tag
-(`Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.1.0`) <!-- x-release-please-version -->
+(`Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.2.0`) <!-- x-release-please-version -->
 and configure `engine: { id: codex-subscription }` along with the
 [runner and sandbox settings](docs/configuration.md):
 
 ```yaml
 imports:
-  - Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.1.0 # x-release-please-version
+  - Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.2.0 # x-release-please-version
 engine:
   id: codex-subscription
 ```
