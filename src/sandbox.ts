@@ -1,6 +1,17 @@
 import { execFileSync, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
 import { connect, createServer, type Server, type Socket } from "node:net";
@@ -26,7 +37,9 @@ export function validateSandboxRequest(raw: string, allowedRoot: string) {
   } catch {
     throw new Error("Invalid sandbox request");
   }
-  if (parsed.mode !== "read-only") throw new Error("Unsupported sandbox mode");
+  if (parsed.mode !== "read-only") {
+    throw new Error("Unsupported sandbox mode");
+  }
   if (parsed.maskAgentPaths !== undefined && typeof parsed.maskAgentPaths !== "boolean") {
     throw new Error("Invalid maskAgentPaths flag");
   }
@@ -36,7 +49,9 @@ export function validateSandboxRequest(raw: string, allowedRoot: string) {
   }
   const root = realpathSync(allowedRoot);
   const resolved = realpathSync(workspace);
-  if (resolved !== workspace) throw new Error("Workspace path must not contain symlinks");
+  if (resolved !== workspace) {
+    throw new Error("Workspace path must not contain symlinks");
+  }
   const rel = relative(root, resolved);
   const parts = rel.split(sep).filter(Boolean);
   if (!rel || rel.startsWith("..") || rel.includes(`${sep}..`) || parts.length < 1) {
@@ -44,7 +59,11 @@ export function validateSandboxRequest(raw: string, allowedRoot: string) {
   }
   if (existsSync(sessionHome)) {
     const session = realpathSync(sessionHome);
-    if (resolved === session || (resolved + sep).startsWith(session + sep) || (session + sep).startsWith(resolved + sep)) {
+    if (
+      resolved === session ||
+      (resolved + sep).startsWith(session + sep) ||
+      (session + sep).startsWith(resolved + sep)
+    ) {
       throw new Error("Workspace must not overlap the session directory");
     }
   }
@@ -77,8 +96,12 @@ export function agentMaskMounts(workspace: string, maskRoot: string) {
   for (const name of agentConfigPaths) {
     const target = join(workspace, name);
     const stat = lstatSync(target, { throwIfNoEntry: false });
-    if (!stat) continue;
-    if (stat.isSymbolicLink()) throw new Error(`Refusing to mask symlinked agent path: ${name}`);
+    if (!stat) {
+      continue;
+    }
+    if (stat.isSymbolicLink()) {
+      throw new Error(`Refusing to mask symlinked agent path: ${name}`);
+    }
     if (stat.isDirectory()) {
       mkdirSync(emptyDir, { recursive: true });
       chmodSync(emptyDir, 0o555);
@@ -101,17 +124,35 @@ export function importSandboxImage(tag = sandboxImage) {
   const gid = process.getgid?.() ?? 1001;
   const root = mkdtempSync(join(tmpdir(), "codex-sandbox-rootfs-"));
   try {
-    for (const dir of ["usr", "opt/codex", "opt/node", "tmp", "run/codex-exec", "etc", "home/runner/_work"]) {
+    for (const dir of [
+      "usr",
+      "opt/codex",
+      "opt/node",
+      "tmp",
+      "run/codex-exec",
+      "etc",
+      "home/runner/_work",
+    ]) {
       mkdirSync(join(root, dir), { recursive: true });
     }
-    for (const [link, target] of [["bin", "usr/bin"], ["sbin", "usr/sbin"], ["lib", "usr/lib"], ["lib64", "usr/lib64"]]) {
+    for (const [link, target] of [
+      ["bin", "usr/bin"],
+      ["sbin", "usr/sbin"],
+      ["lib", "usr/lib"],
+      ["lib64", "usr/lib64"],
+    ]) {
       symlinkSync(target, join(root, link));
     }
-    writeFileSync(join(root, "etc/passwd"),
-      `root:x:0:0:root:/tmp:/bin/false\nrunner:x:${uid}:${gid}:runner:/tmp:/bin/bash\nnobody:x:65534:65534:nobody:/tmp:/bin/false\n`);
+    writeFileSync(
+      join(root, "etc/passwd"),
+      `root:x:0:0:root:/tmp:/bin/false\nrunner:x:${uid}:${gid}:runner:/tmp:/bin/bash\nnobody:x:65534:65534:nobody:/tmp:/bin/false\n`,
+    );
     writeFileSync(join(root, "etc/group"), `root:x:0:\nrunner:x:${gid}:\nnogroup:x:65534:\n`);
     const tar = execFileSync("tar", ["-C", root, "-cf", "-", "."], { maxBuffer: 4 * 1024 * 1024 });
-    execFileSync("docker", ["import", "-", tag], { input: tar, stdio: ["pipe", "ignore", "inherit"] });
+    execFileSync("docker", ["import", "-", tag], {
+      input: tar,
+      stdio: ["pipe", "ignore", "inherit"],
+    });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -156,8 +197,12 @@ function waitForSocket(path: string, container: string, timeoutMs = 10000) {
   const deadline = Date.now() + timeoutMs;
   return new Promise<void>((resolve, reject) => {
     const poll = () => {
-      if (lstatSync(path, { throwIfNoEntry: false })?.isSocket()) return resolve();
-      if (Date.now() >= deadline) return reject(new Error("Timed out waiting for isolated exec-server"));
+      if (lstatSync(path, { throwIfNoEntry: false })?.isSocket()) {
+        return resolve();
+      }
+      if (Date.now() >= deadline) {
+        return reject(new Error("Timed out waiting for isolated exec-server"));
+      }
       setTimeout(poll, 50);
     };
     poll();
@@ -168,8 +213,9 @@ export async function startBroker(options: BrokerOptions = {}) {
   const brokerDir = options.brokerDir ?? defaultBrokerDir;
   const allowedRoot = options.allowedRoot ?? "/home/runner/_work";
   const image = options.image ?? sandboxImage;
-  const mountHostSystem = options.mountHostSystem ?? (image === sandboxImage);
-  const nodeExecutable = options.nodeExecutable ?? (mountHostSystem ? "/opt/node/bin/node" : "node");
+  const mountHostSystem = options.mountHostSystem ?? image === sandboxImage;
+  const nodeExecutable =
+    options.nodeExecutable ?? (mountHostSystem ? "/opt/node/bin/node" : "node");
   const uid = process.getuid?.() ?? 1001;
   const gid = process.getgid?.() ?? 1001;
 
@@ -189,7 +235,9 @@ export async function startBroker(options: BrokerOptions = {}) {
 
     const fail = (message: string) => {
       clearTimeout(timer);
-      if (!control.destroyed) control.end(JSON.stringify({ ok: false, error: message }) + "\n");
+      if (!control.destroyed) {
+        control.end(JSON.stringify({ ok: false, error: message }) + "\n");
+      }
     };
 
     control.on("close", () => {
@@ -202,18 +250,27 @@ export async function startBroker(options: BrokerOptions = {}) {
     });
 
     control.on("data", async chunk => {
-      if (initialized) return;
+      if (initialized) {
+        return;
+      }
       buffer += chunk.toString("utf8");
-      if (buffer.length > 4096) return fail("Sandbox request too large");
+      if (buffer.length > 4096) {
+        return fail("Sandbox request too large");
+      }
       const newline = buffer.indexOf("\n");
-      if (newline === -1) return;
+      if (newline === -1) {
+        return;
+      }
       initialized = true;
       clearTimeout(timer);
 
       let workspace: string;
       let maskAgentPaths: boolean;
       try {
-        ({ workspace, maskAgentPaths } = validateSandboxRequest(buffer.slice(0, newline), allowedRoot));
+        ({ workspace, maskAgentPaths } = validateSandboxRequest(
+          buffer.slice(0, newline),
+          allowedRoot,
+        ));
       } catch (error) {
         return fail(error instanceof Error ? error.message : "Invalid sandbox request");
       }
@@ -222,8 +279,12 @@ export async function startBroker(options: BrokerOptions = {}) {
       const container = `codex-exec-${id}`;
       const innerDir = mkdtempSync(join(tmpdir(), `codex-exec-inner-${id}-`));
       chmodSync(innerDir, 0o700);
-      const maskDir = maskAgentPaths ? mkdtempSync(join(tmpdir(), `codex-exec-mask-${id}-`)) : undefined;
-      if (maskDir) chmodSync(maskDir, 0o755);
+      const maskDir = maskAgentPaths
+        ? mkdtempSync(join(tmpdir(), `codex-exec-mask-${id}-`))
+        : undefined;
+      if (maskDir) {
+        chmodSync(maskDir, 0o755);
+      }
       const innerSocket = join(innerDir, "exec.sock");
       const sessionName = `s-${id}.sock`;
       const sessionSocket = join(brokerDir, sessionName);
@@ -231,7 +292,9 @@ export async function startBroker(options: BrokerOptions = {}) {
       let cleanupPromise: Promise<void> | undefined;
 
       const cleanup = () => {
-        if (cleanupPromise) return cleanupPromise;
+        if (cleanupPromise) {
+          return cleanupPromise;
+        }
         cleanups.delete(cleanup);
         proxy?.close();
         rmSync(sessionSocket, { force: true });
@@ -239,7 +302,9 @@ export async function startBroker(options: BrokerOptions = {}) {
           const rm = spawn("docker", ["rm", "-f", container], { stdio: "ignore" });
           const finish = () => {
             rmSync(innerDir, { recursive: true, force: true });
-            if (maskDir) rmSync(maskDir, { recursive: true, force: true });
+            if (maskDir) {
+              rmSync(maskDir, { recursive: true, force: true });
+            }
             resolve();
           };
           rm.on("close", finish);
@@ -252,31 +317,53 @@ export async function startBroker(options: BrokerOptions = {}) {
 
       try {
         const dockerArgs = [
-          "run", "-d", "--name", container,
-          "--network", "none", "--read-only",
-          "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-          "--user", `${uid}:${gid}`,
-          "--pids-limit", "64", "--memory", "512m",
-          "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
+          "run",
+          "-d",
+          "--name",
+          container,
+          "--network",
+          "none",
+          "--read-only",
+          "--cap-drop",
+          "ALL",
+          "--security-opt",
+          "no-new-privileges",
+          "--user",
+          `${uid}:${gid}`,
+          "--pids-limit",
+          "64",
+          "--memory",
+          "512m",
+          "--tmpfs",
+          "/tmp:rw,noexec,nosuid,nodev,size=64m",
         ];
         if (mountHostSystem) {
           dockerArgs.push(
-            "-v", "/usr:/usr:ro",
-            "-v", "/opt/codex:/opt/codex:ro",
-            "-v", "/home/runner/externals/node24:/opt/node:ro",
+            "-v",
+            "/usr:/usr:ro",
+            "-v",
+            "/opt/codex:/opt/codex:ro",
+            "-v",
+            "/home/runner/externals/node24:/opt/node:ro",
           );
         }
         dockerArgs.push(
-          "-v", `${innerDir}:/run/codex-exec:rw`,
-          "-v", `${workspace}:${workspace}:ro`,
+          "-v",
+          `${innerDir}:/run/codex-exec:rw`,
+          "-v",
+          `${workspace}:${workspace}:ro`,
         );
         if (maskDir) {
           dockerArgs.push(...agentMaskMounts(workspace, maskDir));
         }
         dockerArgs.push(
-          "-w", workspace,
-          "--entrypoint", nodeExecutable,
-          image, "-e", containerScript,
+          "-w",
+          workspace,
+          "--entrypoint",
+          nodeExecutable,
+          image,
+          "-e",
+          containerScript,
         );
         execFileSync("docker", dockerArgs, { stdio: ["ignore", "ignore", "pipe"], timeout: 15000 });
         await waitForSocket(innerSocket, container);

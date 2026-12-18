@@ -1,0 +1,34 @@
+name: Nightly audit
+on:
+  schedule:
+    - cron: "0 0 * * *" # 03:00 Europe/Moscow
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  secrets-history:
+    name: Secrets history
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tools: aqua:betterleaks/betterleaks
+      - run: mise run --skip-tools secrets-history
+
+  vulnerabilities:
+    name: Dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tools: aqua:google/osv-scanner
+      - run: mise run --skip-tools vulnerabilities

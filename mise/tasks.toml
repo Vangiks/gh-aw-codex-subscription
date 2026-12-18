@@ -1,0 +1,37 @@
+[setup]
+description = "Install repository dependencies"
+run = "pnpm install --frozen-lockfile"
+
+[agents]
+run = "agnix --strict ."
+
+[secrets]
+run = "betterleaks fs . --config .betterleaks.toml --redact --no-banner --no-allow-signatures"
+
+[secrets-staged]
+shell = "bash -o pipefail -c"
+run = "git diff --cached --no-ext-diff --no-textconv --no-color --unified=0 | betterleaks stdin --git-diff --config .betterleaks.toml --redact --no-banner --no-allow-signatures"
+
+[secrets-head]
+run = "betterleaks git . --revision HEAD --config .betterleaks.toml --redact --no-banner --no-allow-signatures"
+
+[secrets-history]
+run = "betterleaks git . --config .betterleaks.toml --redact --no-banner --no-allow-signatures"
+
+[vulnerabilities]
+run = "osv-scanner scan source --lockfile=pnpm-lock.yaml"
+
+[markdown]
+run = "rumdl check --no-cache ."
+
+[actions]
+run = "actionlint .github/workflows/*.yml"
+
+[actions-security]
+run = "gh aw lint --shellcheck .github/workflows/*.yml"
+
+[shell]
+run = "shellcheck entrypoint.sh"
+
+[docker]
+run = ["hadolint Dockerfile", "docker compose --profile actions config -q"]
