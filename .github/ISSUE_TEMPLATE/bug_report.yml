@@ -1,0 +1,45 @@
+name: Bug Report
+description: Report a reproducible bug in the engine, CLI, or runner container
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug!
+        **Security notice:** Never paste `auth.json`, OAuth codes, JIT configs, MCP headers, GitHub tokens, or raw private workflow logs here. Report security vulnerabilities privately via the **Security** tab.
+  - type: input
+    id: version
+    attributes:
+      label: Engine version / commit SHA
+      description: Release tag (e.g. `v0.1.0`) or commit SHA
+      placeholder: v0.1.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: OS, Docker / Compose version, Node.js version, `gh-aw` version
+      placeholder: Ubuntu 24.04 x86_64, Docker 29.x, Node 24.11, gh-aw v1.4.8
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and the active mode (`CODEX_WORKSPACE`, `CODEX_SANDBOX`, etc.)
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: Minimal redacted steps or workflow snippet (no secrets)
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true

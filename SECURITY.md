@@ -1,45 +1,41 @@
-# Политика безопасности
+# Security Policy
 
-## Сообщение об уязвимостях
+## Reporting a Vulnerability
 
-Не публикуйте уязвимости безопасности в открытых Issues или Pull Requests.
+Please **do not** report security vulnerabilities through public GitHub Issues or Pull Requests.
 
-Для приватного сообщения используйте **GitHub Private Vulnerability Reporting**
-во вкладке **Security → Advisories → Report a vulnerability** этого репозитория.
+Use **GitHub Private Vulnerability Reporting** via the
+**Security → Advisories → Report a vulnerability** tab in this repository.
 
-Постарайтесь указать:
+When reporting an issue, please include:
 
-- описание проблемы и сценарий воспроизведения;
-- версию движка (тег или SHA коммита) и режим работы (`CODEX_WORKSPACE`,
-  `CODEX_SANDBOX`, используемый workflow);
-- предполагаемое влияние на границы доверия.
+- a clear description of the vulnerability and reproduction steps;
+- the engine version (release tag or commit SHA) and active modes (`CODEX_WORKSPACE`,
+  `CODEX_SANDBOX`, workflow configuration);
+- the expected impact on the project's trust boundaries.
 
-## Поддерживаемые версии
+## Supported Versions
 
-Исправления безопасности выпускаются для последнего актуального релиза и ветки
-`main`.
+Security fixes are released for the latest release and the `main` branch.
 
-## Модель угроз и границы ответственности
+## Threat Model and Scope
 
-Проект предназначен **исключительно для доверенных приватных репозиториев** на
-выделенной Linux VM. Подробная матрица границ доверия приведена в
-[docs/architecture.md](docs/architecture.md) и
-[docs/configuration.md](docs/configuration.md#граница-доверия).
+This project is designed **exclusively for trusted private repositories** running on a
+dedicated Linux VM. See [docs/architecture.md](docs/architecture.md) and
+[docs/configuration.md](docs/configuration.md#граница-доверия) for the full trust-boundary
+matrix (in Russian).
 
-В область безопасности проекта **входят**:
+**In scope:**
 
-- изоляция токенов сессии ChatGPT (`auth.json`), заголовков MCP-шлюза и
-  учётных данных Git от модели и контейнера `codex-exec-server`;
-- проверки чистоты checkout, отсутствия симлинков и загрузки инструкций
-  из доверенного `base.sha` для внутренних PR;
-- запрет запуска на публичных репозиториях, PR из форков и `pull_request_target`.
+- isolating ChatGPT session credentials (`auth.json`), MCP gateway headers, and Git
+  credentials from the model and from the `codex-exec-server` container;
+- workspace checkout integrity checks, symlink rejection, and trusted `base.sha`
+  instruction loading for internal private PRs;
+- failing closed on public repositories, fork pull requests, and `pull_request_target`.
 
-Вне области безопасности проекта находятся:
+**Out of scope:**
 
-- запуск self-hosted runner в публичных репозиториях или на недоверенных PR
-  из форков;
-- произвольные шаги GitHub Actions или сторонние MCP-серверы, добавленные
-  автором workflow;
-- совместное использование одной машины или тома сессии с недоверенными
-  пользователями или проектами (контейнер `runner` использует `privileged: true`
-  для вложенного Docker).
+- attaching a self-hosted runner to public repositories or running on untrusted fork PRs;
+- arbitrary GitHub Actions steps or third-party MCP servers added by the workflow author;
+- sharing the runner host or `session` volume with untrusted users or projects (the
+  ephemeral `runner` container uses `privileged: true` for nested Docker).
