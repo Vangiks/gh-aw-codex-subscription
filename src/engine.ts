@@ -1,8 +1,8 @@
 // Embedded in the shared Markdown as CommonJS. Only Node built-ins are available.
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, sep } from "node:path";
 
 export const sessionHome = "/var/lib/gh-aw-codex";
 export const fileAuth = ["-c", 'cli_auth_credentials_store="file"'];
@@ -102,16 +102,85 @@ function mcpConfig(path: string, env: NodeJS.ProcessEnv) {
   return `mcp_servers={${entries.join(",")}}`;
 }
 
-export function execute(task: Task, home: string, gatewayPath?: string, command = "codex"): string {
+function checkAgentDirectory(path: string) {
+  for (const entry of readdirSync(path, { withFileTypes: true })) {
+    if (entry.isDirectory()) checkAgentDirectory(join(path, entry.name));
+    else if (!entry.isFile()) throw new Error("Expected regular agent files without symlinks");
+  }
+}
+
+function workflowWorkspace(vars: NodeJS.ProcessEnv, home: string) {
+  const { CODEX_WORKSPACE, GITHUB_WORKSPACE: root, CODEX_SUBSCRIPTION_BRANCH: branch, GITHUB_SHA: sha } = vars;
+  if (CODEX_WORKSPACE === undefined || CODEX_WORKSPACE === "false") return;
+  if (CODEX_WORKSPACE !== "true") throw new Error("CODEX_WORKSPACE must be true or false");
+  // gh-aw 1.4.8 restores .agents and AGENTS.md for this custom engine on PRs,
+  // not AGENTS.override.md or .codex. Never use a PR checkout for discovery.
+  if (!branch || vars.GITHUB_REF !== `refs/heads/${branch}` || !sha || !/^[a-f0-9]{40}$/.test(sha) ||
+      !["workflow_dispatch", "push", "schedule"].includes(vars.GITHUB_EVENT_NAME ?? "")) {
+    throw new Error("Native workspace requires a trusted private default-branch run");
+  }
+  const session = realpathSync(home);
+  if (!root || root === sep || root !== realpathSync(root) ||
+      !lstatSync(join(root, ".git"), { throwIfNoEntry: false })?.isDirectory() ||
+      (session + sep).startsWith(root + sep) || (root + sep).startsWith(session + sep)) {
+    throw new Error("Expected a separate Git checkout in GITHUB_WORKSPACE");
+  }
+  const git = (...args: string[]) => {
+    const result = spawnSync("git", ["--no-optional-locks", "-c", `safe.directory=${root}`,
+      "-c", "core.fsmonitor=false", ...args], {
+      cwd: root, env: { PATH: vars.PATH, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8", timeout: 15000,
+    });
+    if (result.status !== 0) throw new Error("Cannot verify workspace checkout");
+    return result.stdout;
+  };
+  if (git("rev-parse", "HEAD").trim() !== sha) throw new Error("Workspace HEAD differs from the trusted revision");
+  const paths = ["AGENTS.md", "AGENTS.override.md", ".agents", ".codex"];
+  if (git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...paths)) {
+    throw new Error("Workspace agent files must match the trusted checkout");
+  }
+  // Codex follows skill symlinks, including when reading host-side skills.
+  for (const name of paths) {
+    const path = join(root, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (name.startsWith("AGENTS.") ? !stat.isFile() : !stat.isDirectory()) {
+      throw new Error("Expected regular agent files without symlinks");
+    }
+    if (stat.isDirectory()) checkAgentDirectory(path);
+  }
+  return root;
+}
+
+function supportsProjectDiscovery(command: string, filesystem: string, temp: string, taskHome: string) {
+  // Probe before linking auth.json. Do not pass gateway headers or workflow secrets.
+  const probe = spawnSync(command, ["sandbox", "-P", "gateway", "-c", filesystem, "--", "/bin/true"], {
+    cwd: temp, env: { HOME: temp, CODEX_HOME: taskHome, PATH: process.env.PATH }, timeout: 15000, encoding: "utf8",
+  });
+  if (probe.status === 0) return true;
+  if (probe.status === 1 && probe.stderr.includes("bwrap: No permissions to create a new namespace")) return false;
+  throw new Error("Cannot verify the Codex workspace sandbox");
+}
+
+function linkProjectInstructions(workspace: string, temp: string, taskHome: string) {
+  // Docker can deny nested user namespaces. Keep the restricted profile;
+  // use Codex's own home discovery instead of granting full disk reads.
+  for (const name of ["AGENTS.md", "AGENTS.override.md"]) {
+    symlinkSync(join(workspace, name), join(taskHome, name));
+  }
+  mkdirSync(join(temp, ".agents"));
+  symlinkSync(join(workspace, ".agents/skills"), join(temp, ".agents/skills"));
+}
+
+export function execute(task: Task, home: string, gatewayPath?: string, command = "codex", workspace?: string): string {
   const env = codexEnv(home);
+  const filesystem = `permissions.gateway.filesystem={":minimal"="read",":workspace_roots"="read",${JSON.stringify(home)}="deny"}`;
   const args = [
     ...fileAuth, "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
-    "--disable", "shell_tool", "--disable", "view_image", "--disable", "hooks",
+    "--disable", "shell_tool", "--disable", "shell_snapshot", "--disable", "view_image", "--disable", "hooks",
     "--disable", "plugins", "--disable", "apps", "--disable", "skill_mcp_dependency_install",
-    "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", "project_doc_max_bytes=0",
+    "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
     "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
-    "-c", 'default_permissions="gateway"',
-    "-c", `permissions.gateway.filesystem={":minimal"="read",":workspace_roots"="read",${JSON.stringify(home)}="deny"}`,
+    "-c", 'default_permissions="gateway"', "-c", filesystem,
     "-c", 'shell_environment_policy.inherit="none"',
   ];
   if (task.model) {
@@ -132,15 +201,27 @@ export function execute(task: Task, home: string, gatewayPath?: string, command 
   if (task.agentConcurrency) args.push("-c", `agents.max_concurrent_threads_per_session=${task.agentConcurrency}`);
   if (gatewayPath) args.push("-c", mcpConfig(gatewayPath, env));
 
-  // Workspace access is delegated to the workflow's external MCP servers.
-  // The CLI cannot load repository config, shell commands or hooks from a checkout.
-  const cwd = mkdtempSync(join(tmpdir(), "codex-subscription-"));
+  const temp = mkdtempSync(join(tmpdir(), "codex-subscription-"));
+  let taskHome: string | undefined;
   try {
-    checkLogin(home, cwd, command);
+    checkLogin(home, temp, command);
+    if (workspace) {
+      taskHome = mkdtempSync(join(home, "task-"));
+      if (!supportsProjectDiscovery(command, filesystem, temp, taskHome)) {
+        args.push("-c", "project_doc_max_bytes=0");
+        linkProjectInstructions(workspace, temp, taskHome);
+      }
+      // Codex 0.177.4 resolves this link before atomically refreshing the file.
+      symlinkSync(join(home, "auth.json"), join(taskHome, "auth.json"));
+      env.CODEX_HOME = taskHome;
+      env.HOME = temp;
+    } else {
+      args.push("-c", "project_doc_max_bytes=0");
+    }
     const minutes = Number(process.env.GH_AW_TIMEOUT_MINUTES || 5);
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 360) throw new Error("Invalid workflow timeout");
     const result = spawnSync(command, [...args, "-"], {
-      cwd, env, input: task.prompt, encoding: "utf8", timeout: minutes * 60000,
+      cwd: workspace ?? temp, env, input: task.prompt, encoding: "utf8", timeout: minutes * 60000,
       stdio: ["pipe", "pipe", "ignore"],
     });
     if (result.error) throw result.error;
@@ -149,7 +230,8 @@ export function execute(task: Task, home: string, gatewayPath?: string, command 
     if (!answer) throw new Error("Codex returned an empty response");
     return answer;
   } finally {
-    rmSync(cwd, { recursive: true, force: true });
+    if (taskHome) rmSync(taskHome, { recursive: true, force: true });
+    rmSync(temp, { recursive: true, force: true });
   }
 }
 
@@ -158,6 +240,7 @@ export function runWorkflow() {
   if (!GH_AW_PROMPT || !CODEX_SUBSCRIPTION_HOME) throw new Error("Missing gh-aw prompt or Codex home");
   if (GH_AW_SAFE_OUTPUTS && !GH_AW_MCP_CONFIG) throw new Error("Missing Safe Outputs gateway");
   const task = taskFromWorkflow(readFileSync(GH_AW_PROMPT, "utf8"), process.env);
-  const answer = execute(task, CODEX_SUBSCRIPTION_HOME, GH_AW_MCP_CONFIG, process.argv[2]);
+  const workspace = workflowWorkspace(process.env, CODEX_SUBSCRIPTION_HOME);
+  const answer = execute(task, CODEX_SUBSCRIPTION_HOME, GH_AW_MCP_CONFIG, process.argv[2], workspace);
   for (const line of answer.split(/[\r\n]+/)) console.log("Codex: " + line);
 }

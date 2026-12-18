@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -32,21 +32,36 @@ function fixture(t: TestContext) {
   write("codex", `#!/usr/bin/env node
     const fs = require("node:fs");
     const assert = require("node:assert/strict");
-    const home = process.env.CODEX_HOME;
+    const home = __dirname;
     for (const key of ["OPENAI_API_KEY","CODEX_API_KEY","OPENAI_BASE_URL","GITHUB_TOKEN","GH_AW_SAFE_OUTPUTS"])
       assert.equal(process.env[key], undefined);
     if (process.argv.at(-1) === "status") {
+      assert.equal(fs.readdirSync(process.cwd()).length, 0);
       console.error(fs.readFileSync(home + "/login","utf8"));
       process.exit(0);
     }
     const args = process.argv.slice(2);
+    if (args[0] === "sandbox") {
+      assert.equal(args.at(-1), "/bin/true");
+      assert.ok(!fs.existsSync(process.env.CODEX_HOME + "/auth.json"));
+      assert.ok(!process.env.CODEX_GATEWAY_HEADER_0);
+      if (fs.existsSync(home + "/probe-error")) {
+        console.error(fs.readFileSync(home + "/probe-error","utf8"));
+        process.exit(1);
+      }
+      process.exit(0);
+    }
     assert.equal(args.at(-1), "-");
     assert.notEqual(process.cwd(), home);
     assert.ok(args.includes('forced_login_method="chatgpt"'));
     assert.ok(args.includes("--ignore-user-config"));
-    for (const feature of ["shell_tool", "view_image", "plugins", "hooks"])
+    for (const feature of ["shell_tool", "shell_snapshot", "view_image", "plugins", "hooks"])
       assert.equal(args[args.indexOf(feature)-1], "--disable");
+    const task = process.env.CODEX_HOME;
+    const link = path => fs.existsSync(path) ? fs.realpathSync(path) : undefined;
     fs.writeFileSync(home + "/invoked", JSON.stringify({
+      cwd:process.cwd(), task, login:link(task + "/auth.json"), doc:link(task + "/AGENTS.md"),
+      skills:link(process.env.HOME + "/.agents/skills"),
       prompt:fs.readFileSync(0,"utf8"), args, header:process.env.CODEX_GATEWAY_HEADER_0,
       bypass:process.env.NO_PROXY
     }));
@@ -65,6 +80,80 @@ function fixture(t: TestContext) {
     spawnSync(process.execPath, [join(dir, script)], { env: { ...env, ...vars }, encoding: "utf8", timeout: 10000 });
   return { dir, write, run, config, invoked: () => JSON.parse(readFileSync(join(dir, "invoked"), "utf8")) };
 }
+
+function workspaceFixture(t: TestContext) {
+  const f = fixture(t);
+  const root = mkdtempSync(join(tmpdir(), "checkout-"));
+  t.after(() => rmSync(root, { force: true, recursive: true }));
+  const git = (...args: string[]) => execFileSync("git", args, {
+    cwd: root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: f.dir, GIT_CONFIG_NOSYSTEM: "1" },
+  }).trim();
+  const commit = () => {
+    git("add", ".");
+    git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "test");
+    return git("rev-parse", "HEAD");
+  };
+  git("init", "-q");
+  mkdirSync(join(root, ".agents/skills/example"), { recursive: true });
+  writeFileSync(join(root, ".agents/skills/example/SKILL.md"), "example");
+  writeFileSync(join(root, "AGENTS.md"), "instructions");
+  f.write("auth.json", "synthetic");
+  const env = {
+    CODEX_WORKSPACE: "true", GITHUB_WORKSPACE: root, CODEX_SUBSCRIPTION_BRANCH: "main",
+    GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main", GITHUB_SHA: commit(),
+  };
+  return { ...f, root, env, commit };
+}
+
+test("native workspace is opt-in and keeps the login and checkout separate", t => {
+  const { dir, run, env, root, invoked } = workspaceFixture(t);
+  const isolated = run({ GITHUB_WORKSPACE: root });
+  assert.equal(isolated.status, 0, isolated.stderr);
+  assert.notEqual(invoked().cwd, root);
+  assert.ok(invoked().args.includes("project_doc_max_bytes=0"));
+  const native = run(env);
+  assert.equal(native.status, 0, native.stderr);
+  const { cwd, task, args, login, doc } = invoked();
+  assert.equal(cwd, root);
+  assert.ok(!args.includes("project_doc_max_bytes=0") && !args.includes("--trust"));
+  assert.ok(args.some((s: string) => s.includes(`"${dir}"="deny"`)));
+  assert.equal(login, join(dir, "auth.json"));
+  assert.equal(doc, undefined);
+  assert.ok(!existsSync(task));
+  assert.equal(readFileSync(join(root, "AGENTS.md"), "utf8"), "instructions");
+});
+
+test("only blocked Docker namespaces select temporary home discovery, even on failure", t => {
+  const { write, run, env, root, invoked, dir } = workspaceFixture(t);
+  write("probe-error", "unexpected error");
+  assert.match(run(env).stderr, /Cannot verify the Codex workspace sandbox/);
+  assert.ok(!existsSync(join(dir, "invoked")));
+  write("probe-error", "bwrap: No permissions to create a new namespace");
+  write("fail", "1");
+  assert.match(run(env).stderr, /Codex failed/);
+  const { cwd, doc, skills, task, args } = invoked();
+  assert.equal(cwd, root);
+  assert.equal(doc, join(root, "AGENTS.md"));
+  assert.equal(skills, join(root, ".agents/skills"));
+  assert.ok(args.includes("project_doc_max_bytes=0"));
+  assert.ok(!existsSync(task));
+  assert.ok(!readdirSync(dir).some(name => name.startsWith("codex-subscription-")));
+  assert.equal(readFileSync(join(dir, "auth.json"), "utf8"), "synthetic");
+});
+
+test("untrusted events, wrong checkouts, local instructions and tracked links fail before inference", t => {
+  const { dir, root, env, run, commit } = workspaceFixture(t);
+  for (const override of [
+    { CODEX_WORKSPACE: "yes" }, { CODEX_SUBSCRIPTION_BRANCH: "" }, { GITHUB_REF: "refs/heads/Main" },
+    { GITHUB_EVENT_NAME: "pull_request" }, { GITHUB_EVENT_NAME: "pull_request_target" },
+    { GITHUB_SHA: "0".repeat(40) }, { GITHUB_WORKSPACE: "" }, { GITHUB_WORKSPACE: dir },
+  ]) assert.equal(run({ ...env, ...override }).status, 1);
+  writeFileSync(join(root, "AGENTS.override.md"), "injected");
+  assert.match(run(env).stderr, /must match/);
+  symlinkSync(join(dir, "auth.json"), join(root, ".agents/skills/example/link"));
+  assert.match(run({ ...env, GITHUB_SHA: commit() }).stderr, /without symlinks/);
+  assert.ok(!existsSync(join(dir, "invoked")));
+});
 
 test("the distributed harness passes arbitrary prompts as data and forwards model settings", t => {
   assert.equal(engine, renderEngine());

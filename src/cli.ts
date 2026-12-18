@@ -44,7 +44,10 @@ export function renderEngine() {
         "step-name": "Run Codex with ChatGPT login",
         "model-env-var": "CODEX_SUBSCRIPTION_MODEL",
         "mcp-config-env-var": "GH_AW_MCP_CONFIG",
-        env: { CODEX_SUBSCRIPTION_HOME: sessionHome },
+        env: {
+          CODEX_SUBSCRIPTION_HOME: sessionHome,
+          CODEX_SUBSCRIPTION_BRANCH: "${{ github.event.repository.private == true && github.event.repository.default_branch || '' }}",
+        },
       },
       "harness-script": outputText + "runWorkflow();\n",
     },

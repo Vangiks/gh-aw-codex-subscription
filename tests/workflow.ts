@@ -20,11 +20,26 @@ try {
   // Compile the optional settings together as a separate read-only consumer.
   const github = parse(translation[1].split("---\n")[1]);
   for (const [, block] of docs.matchAll(/```yaml\n((?:engine|tools):\n[\s\S]*?)```/g)) {
-    Object.assign(github, parse(block));
+    const config = parse(block);
+    if (config.engine?.env?.CODEX_WORKSPACE) {
+      const workspace = parse(translation[1].split("---\n")[1]);
+      delete workspace.checkout;
+      workspace.engine = config.engine;
+      writeFileSync(join(workflows, "native-workspace.md"),
+        `---\n${stringify(workspace)}---\nUse $review and call noop with the result.\n`);
+    } else {
+      Object.assign(github, config);
+    }
   }
   writeFileSync(join(workflows, "github-read.md"),
     `---\n${stringify(github)}---\nRead README.md via GitHub MCP and call noop with the title.\n`);
   execFileSync("gh", ["aw", "compile", "--strict", "--no-check-update"], { cwd, stdio: "inherit" });
+  const native = parse(readFileSync(join(workflows, "native-workspace.lock.yml"), "utf8")).jobs.agent;
+  const nativeExec = native.steps.find((step: { id: string }) => step.id === "agentic_execution");
+  assert.ok(native.steps.some((step: { uses?: string }) => step.uses?.startsWith("actions/checkout@")));
+  assert.equal(String(nativeExec.env.CODEX_WORKSPACE), "true");
+  assert.equal(nativeExec.env.GITHUB_WORKSPACE, "${{ github.workspace }}");
+  assert.match(nativeExec.env.CODEX_SUBSCRIPTION_BRANCH, /repository\.private == true && github\.event\.repository\.default_branch/);
   const read = parse(readFileSync(join(workflows, "github-read.lock.yml"), "utf8")).jobs.agent;
   const githubGateway = read.steps.find((step: { id: string }) => step.id === "start-mcp-gateway");
   const githubExec = read.steps.find((step: { id: string }) => step.id === "agentic_execution");
