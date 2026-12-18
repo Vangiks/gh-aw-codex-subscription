@@ -1,0 +1,46 @@
+amends "package://github.com/jdx/hk/releases/download/v2.11.1/hk@2.11.1#/Config.pkl"
+
+min_hk_version = "2.11.1"
+
+hooks {
+  ["pre-commit"] {
+    fix = false
+    stage = false
+    stash = "git"
+    steps {
+      ["agents"] {
+        glob = List("AGENTS.md", "CLAUDE.md", ".agents/**", ".codex/**")
+        check = "mise exec -- agnix --strict {{files}}"
+      }
+      ["shell"] {
+        glob = List("entrypoint.sh")
+        check = "mise run shell"
+      }
+      ["docker"] {
+        glob = List("Dockerfile", "docker-compose.yaml")
+        check = "mise run docker"
+      }
+      ["actions"] {
+        glob = List(".github/workflows/*.yml")
+        check = "mise run actions"
+      }
+      ["secrets"] { check = "mise run secrets-staged" }
+      ["project"] { check = "pnpm check:project" }
+    }
+  }
+  ["commit-msg"] {
+    steps {
+      ["commitlint"] { check = "pnpm exec commitlint --edit {{commit_msg_file}}" }
+    }
+  }
+  ["pre-push"] {
+    fix = false
+    stage = false
+    steps {
+      ["markdown"] { check = "mise run markdown" }
+      ["secrets"] { check = "mise run secrets-head" }
+      ["vulnerabilities"] { check = "mise run vulnerabilities" }
+      ["check"] { check = "pnpm check && pnpm run check:workflow" }
+    }
+  }
+}

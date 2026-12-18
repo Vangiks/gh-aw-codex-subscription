@@ -1,0 +1,3 @@
+[global]
+exclude = [".build/**", ".codex/**", "docs/workflows/**", "engine/**", "**/node_modules/**"]
+disable = ["MD013"]

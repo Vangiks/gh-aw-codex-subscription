@@ -2,6 +2,7 @@ FROM docker:29.10.2-cli@sha256:61fb9836f5a6413aaf22ca93313c6084e1ce054a9ca65d199
 FROM ghcr.io/actions/actions-runner:2.339.1@sha256:f27b6b17cac3d21c17d5c04f785d5230fae2f5d728c1aecb2038bbcf2ad3eae7
 
 USER root
+SHELL ["/bin/bash", "-o", "pipefail", "-c"]
 RUN apt-get update && apt-get install -y --no-install-recommends \
       iptables iproute2 procps ripgrep zstd gh \
     && rm -rf /var/lib/apt/lists/* \
@@ -9,7 +10,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Install the complete distribution. The standalone binary can discover MCP
 # tools but cannot call them on models that require codex-code-mode-host.
-RUN for attempt in 1 2 3 4 5; do \
+RUN for _ in 1 2 3 4 5; do \
       curl -fsSL --continue-at - --connect-timeout 20 --max-time 300 \
         https://github.com/openai/codex/releases/download/rust-v0.177.4/codex-package-x86_64-unknown-linux-musl.tar.gz \
         -o /tmp/codex.tar.gz && break; \

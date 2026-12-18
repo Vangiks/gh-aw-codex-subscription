@@ -26,9 +26,11 @@
   preview; `entrypoint.sh`, `Dockerfile` и `docker-compose.yaml` — окружение
   исполнения. `scripts/e2e.ts` — проверка локальной сборки в отдельном приватном
   репозитории.
-- В основном проекте оставляй `.github/workflows/ci.yml`. Тестовые skills,
-  контрольные данные и живые workflow находятся в отдельном проекте
-  `Vangiks/gh-aw-codex-subscription-e2e`. Не подменяй ими этот `AGENTS.md`.
+- В основном проекте в `.github/workflows/` оставляй только пайплайны проверки
+  движка (`lint.yml`, `build.yml`, `tests.yml`, `validation.yml`, `security.yml`,
+  `nightly.yml`). Тестовые skills, контрольные данные и живые workflow находятся
+  в отдельном проекте `Vangiks/gh-aw-codex-subscription-e2e`. Не подменяй ими
+  этот `AGENTS.md`.
 
 ## Первый запуск
 
@@ -36,8 +38,8 @@ Node.js 24 LTS (минимум 22.18), pnpm 9.14.4, Git. Для интеграц
 `gh`, `gh-aw` v1.4.8, Docker Engine и Compose v2 на Linux x86_64.
 
 ```bash
-node -v
-pnpm -v                    # если нет pnpm: corepack enable pnpm
+mise install               # или вручную Node.js 24 + corepack enable pnpm
+mise exec -- hk install    # локальные git-хуки pre-commit, commit-msg, pre-push
 pnpm install --frozen-lockfile
 gh auth status --hostname github.com
 gh aw version              # если нет: gh extension install github/gh-aw --pin v1.4.8
@@ -54,17 +56,24 @@ pnpm run doctor            # проверка Docker, gh и ChatGPT без за�
 
 ```bash
 pnpm run build
-pnpm run typecheck
-pnpm test
+pnpm run check:project
 pnpm run check:workflow
-bash -n entrypoint.sh
-docker compose --profile actions config -q
+mise run agents
+mise run markdown
+mise run shell
+mise run docker
+mise run actions-security
+mise run secrets
+mise run vulnerabilities
 git diff --check
 git status -sb
 ```
 
-- `pnpm test` проверяет в том числе актуальность собранного Markdown.
-  `pnpm run check:workflow` компилирует примеры документации с `--strict`
+- `pnpm run check:project` запускает `oxfmt --check`, `oxlint`, `tsc --noEmit`,
+  `build` и модульные тесты (`pnpm test` проверяет в том числе актуальность
+  собранного Markdown). Сообщения коммитов и заголовки PR проверяются
+  `commitlint` по Conventional Commits (`pnpm run lint:commits`).
+- `pnpm run check:workflow` компилирует примеры документации с `--strict`
   во временном Git-репозитории, без запуска Actions. Сохраняй примеры
   в `docs/configuration.md` исполняемыми: `tests/workflow.ts` извлекает их.
 - Для изменений workspace, авторизации, skills и делегирования дополнительно
@@ -130,7 +139,7 @@ gh api "repos/$repo/actions/runners" --jq '.runners[] | [.name,.status,.busy]'
 ```
 
 Проверяй конкретный SHA, итог workflow, `safeoutputs.jsonl` и вызовы из
-`mcp-logs/rpc-messages.jsonl` артефакта `agent`. Зелёный job `agent` или
+файла `rpc-messages.jsonl` (каталог `mcp-logs` артефакта `agent`). Зелёный job `agent` или
 текст модели сами по себе не доказывают успех. Два чтения не доказывают
 независимость субагентов. Не публикуй сырые логи и артефакты. В отчёте
 разделяй офлайн-проверки, реальные запуски и непроверенные предположения.
@@ -140,7 +149,7 @@ gh api "repos/$repo/actions/runners" --jq '.runners[] | [.name,.status,.busy]'
 Только для согласованного проекта. Опубликованные релизы подключаются по тегу:
 `imports: [Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@vX.Y.Z]`
 (после смены тега в целевом проекте выполни `gh aw compile --strict`, проверь
-`.github/aw/imports/`, `.lock.yml` и `.github/aw/actions-lock.json`, а на VM
+каталог `.github/aw/` с `actions-lock.json` и `.lock.yml`, а на VM
 пересобери образ из того же тега). Для проверки ещё не выпущенной локальной сборки:
 
 ```bash
@@ -207,5 +216,5 @@ gh run watch RUN_ID -R OWNER/REPO --exit-status
   При обновлении CLI перепроверь оба режима, обновление логина через ссылку
   и поведение sandbox. Обновляй версии и контрольные суммы согласованно.
 
-Подробности: [установка](docs/installation.md), [настройки](docs/configuration.md),
-[пример ревью](docs/workflows/repository-review.md), [CI](.github/workflows/ci.yml).
+Подробности: [архитектура](docs/architecture.md), [установка](docs/installation.md),
+[настройки](docs/configuration.md), [пример ревью](docs/workflows/repository-review.md).

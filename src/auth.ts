@@ -6,9 +6,12 @@ import { checkLogin, execute, fileAuth, sessionHome } from "./engine.ts";
 
 function login(browser: boolean) {
   const args = [...fileAuth, "login"];
-  if (!browser) args.push("--device-auth");
+  if (!browser) {
+    args.push("--device-auth");
+  }
   const child = spawn("codex", args, {
-    stdio: "inherit", env: { HOME: process.env.HOME, PATH: process.env.PATH, CODEX_HOME: sessionHome },
+    stdio: "inherit",
+    env: { HOME: process.env.HOME, PATH: process.env.PATH, CODEX_HOME: sessionHome },
   });
   child.on("exit", code => process.exit(code ?? 1));
 }

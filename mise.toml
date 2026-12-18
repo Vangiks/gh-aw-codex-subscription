@@ -1,0 +1,15 @@
+[tools]
+node = "24.11.0"
+pnpm = "9.14.4"
+"aqua:jdx/hk" = "2.16.0"
+"aqua:apple/pkl" = "0.33.1"
+"aqua:rvben/rumdl" = "0.4.2"
+"aqua:rhysd/actionlint" = "1.7.12"
+"aqua:koalaman/shellcheck" = "0.11.0"
+"aqua:hadolint/hadolint" = "2.16.1"
+"github:agent-sh/agnix" = "0.66.1"
+"aqua:betterleaks/betterleaks" = "2.0.2"
+"aqua:google/osv-scanner" = "2.7.1"
+
+[task_config]
+includes = ["mise/tasks.toml"]

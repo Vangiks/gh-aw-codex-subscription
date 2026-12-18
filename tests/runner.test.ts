@@ -15,14 +15,21 @@ test("only the runner gets privileges; neither service mounts the host socket", 
   for (const service of [codex, runner]) {
     assert.ok(!service.ports);
     assert.ok(service.volumes.includes("session:/var/lib/gh-aw-codex"));
-    assert.ok(service.volumes.every((v: string) => ["session:/var/lib/gh-aw-codex", "/var/lib/docker"].includes(v)));
+    assert.ok(
+      service.volumes.every((v: string) =>
+        ["session:/var/lib/gh-aw-codex", "/var/lib/docker"].includes(v),
+      ),
+    );
   }
 });
 
 test("cache accepts only pinned actions and a pinned AWF image", () => {
   const ref = `github/gh-aw-actions@${"a".repeat(40)}`;
   const agent = `ghcr.io/github/gh-aw-firewall/agent:0.29.23@sha256:${"b".repeat(64)}`;
-  assert.deepEqual(cachePlan([ref.replace("@", "/setup@"), ref], [agent]), { actions: [ref], agent });
+  assert.deepEqual(cachePlan([ref.replace("@", "/setup@"), ref], [agent]), {
+    actions: [ref],
+    agent,
+  });
   assert.throws(() => cachePlan(["actions/checkout@main"], [agent]), /pinned/);
   assert.throws(() => cachePlan([ref], ["agent:latest"]), /pinned/);
 });
@@ -32,13 +39,18 @@ function cli(args: string[], overrides: NodeJS.ProcessEnv = {}) {
   try {
     const fake = (name: string, script: string) =>
       writeFileSync(join(dir, name), `#!/bin/sh\n${script}`, { mode: 0o700 });
-    fake("gh", `
+    fake(
+      "gh",
+      `
       case "$4" in
         repos/test/target) echo "$VISIBILITY" ;;
         */actions/runners/generate-jitconfig) echo registration >&2; echo mock-configuration ;;
         *) exit 2 ;;
-      esac`);
-    fake("docker", `
+      esac`,
+    );
+    fake(
+      "docker",
+      `
       case "$*" in
         'compose run --rm -p 127.0.0.1:1455:1456 codex login-browser') echo browser ;;
         'compose run --rm codex login') echo device ;;
@@ -48,9 +60,11 @@ function cli(args: string[], overrides: NodeJS.ProcessEnv = {}) {
           test "$configuration" = mock-configuration || exit 3
           echo listening ;;
         *) exit 2 ;;
-      esac`);
+      esac`,
+    );
     return spawnSync(process.execPath, ["src/cli.ts", ...args], {
-      encoding: "utf8", timeout: 10000,
+      encoding: "utf8",
+      timeout: 10000,
       env: { PATH: dir, HOME: dir, TMPDIR: dir, VISIBILITY: "private", LOGIN: "0", ...overrides },
     });
   } finally {

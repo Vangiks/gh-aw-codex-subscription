@@ -1,0 +1,67 @@
+name: Lint
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Format
+            script: format:check
+            tools: node pnpm
+          - name: Oxlint
+            script: lint
+            tools: node pnpm
+          - name: Agents
+            task: agents
+            tools: github:agent-sh/agnix
+          - name: Markdown
+            task: markdown
+            tools: aqua:rvben/rumdl
+          - name: Shell
+            task: shell
+            tools: aqua:koalaman/shellcheck
+          - name: Docker
+            task: docker
+            tools: aqua:hadolint/hadolint
+          - name: GitHub Actions
+            task: actions-security
+            gh_aw: true
+            tools: aqua:rhysd/actionlint aqua:koalaman/shellcheck
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          tools: ${{ matrix.tools }}
+      - name: Install gh-aw
+        if: matrix.gh_aw == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh extension install github/gh-aw --pin v1.4.8
+      - name: Run ${{ matrix.name }}
+        if: matrix.script
+        env:
+          SCRIPT: ${{ matrix.script }}
+        run: pnpm run "$SCRIPT"
+      - name: Run ${{ matrix.name }}
+        if: matrix.task
+        env:
+          TASK: ${{ matrix.task }}
+        run: mise run --skip-tools "$TASK"

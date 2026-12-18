@@ -1,0 +1,9 @@
+{
+  "singleQuote": false,
+  "trailingComma": "all",
+  "tabWidth": 2,
+  "arrowParens": "avoid",
+  "printWidth": 100,
+  "semi": true,
+  "ignorePatterns": ["**/*.md", "**/node_modules/**", ".build/**", ".codex/**", "pnpm-lock.yaml"]
+}

@@ -1,6 +1,15 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,11 +24,14 @@ const { behaviors } = parse(engine.split("---\n")[1]).engine;
 function fixture(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "engine-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const write = (name: string, text: string) => writeFileSync(join(dir, name), text, { mode: 0o700 });
+  const write = (name: string, text: string) =>
+    writeFileSync(join(dir, name), text, { mode: 0o700 });
   write("engine.cjs", behaviors["harness-script"]);
   write("adapter.cjs", behaviors.mcp["config-adapter"]);
   write("shim.cjs", "");
-  write("convert_gateway_config_shared.cjs", `
+  write(
+    "convert_gateway_config_shared.cjs",
+    `
     const fs = require("node:fs"), path = require("node:path");
     exports.runGatewayConversion = options => {
       const prefix = options.getUrlPrefix({domain: "awmg-mcpg", port: "8080"});
@@ -28,9 +40,12 @@ function fixture(t: TestContext) {
         [name, options.transformServer(name, entry, prefix)]));
       fs.mkdirSync(path.dirname(options.outputPath), {recursive:true});
       fs.writeFileSync(options.outputPath, options.serialize(servers, {}, prefix));
-    };`);
+    };`,
+  );
   write("prompt", "Translate the following text.\n$HOME '$(false)'");
-  write("codex", `#!/usr/bin/env node
+  write(
+    "codex",
+    `#!/usr/bin/env node
     const fs = require("node:fs");
     const assert = require("node:assert/strict");
     const home = __dirname;
@@ -86,30 +101,59 @@ function fixture(t: TestContext) {
     } else {
       done(undefined);
     }
-  `);
+  `,
+  );
   write("login", "Logged in using ChatGPT");
   write("reply", "Arbitrary text, not an issue.");
   const config = join(dir, "gh-aw/mcp-config/mcp-servers.json");
   const env = {
-    HOME: dir, TMPDIR: dir, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir,
-    OPENAI_API_KEY: "unused", CODEX_API_KEY: "unused", OPENAI_BASE_URL: "unused", GITHUB_TOKEN: "unused",
-    GH_AW_PROMPT: join(dir, "prompt"), CODEX_SUBSCRIPTION_HOME: dir,
+    HOME: dir,
+    TMPDIR: dir,
+    PATH: `${dir}:${process.env.PATH}`,
+    RUNNER_TEMP: dir,
+    OPENAI_API_KEY: "unused",
+    CODEX_API_KEY: "unused",
+    OPENAI_BASE_URL: "unused",
+    GITHUB_TOKEN: "unused",
+    GH_AW_PROMPT: join(dir, "prompt"),
+    CODEX_SUBSCRIPTION_HOME: dir,
   };
   const run = (vars: NodeJS.ProcessEnv = {}, script = "engine.cjs") =>
-    spawnSync(process.execPath, [join(dir, script)], { env: { ...env, ...vars }, encoding: "utf8", timeout: 10000 });
-  return { dir, write, run, config, invoked: () => JSON.parse(readFileSync(join(dir, "invoked"), "utf8")) };
+    spawnSync(process.execPath, [join(dir, script)], {
+      env: { ...env, ...vars },
+      encoding: "utf8",
+      timeout: 10000,
+    });
+  return {
+    dir,
+    write,
+    run,
+    config,
+    invoked: () => JSON.parse(readFileSync(join(dir, "invoked"), "utf8")),
+  };
 }
 
 function workspaceFixture(t: TestContext) {
   const f = fixture(t);
   const root = mkdtempSync(join(tmpdir(), "checkout-"));
   t.after(() => rmSync(root, { force: true, recursive: true }));
-  const git = (...args: string[]) => execFileSync("git", args, {
-    cwd: root, encoding: "utf8", env: { PATH: process.env.PATH, HOME: f.dir, GIT_CONFIG_NOSYSTEM: "1" },
-  }).trim();
+  const git = (...args: string[]) =>
+    execFileSync("git", args, {
+      cwd: root,
+      encoding: "utf8",
+      env: { PATH: process.env.PATH, HOME: f.dir, GIT_CONFIG_NOSYSTEM: "1" },
+    }).trim();
   const commit = () => {
     git("add", ".");
-    git("-c", "user.name=Fixture", "-c", "user.email=test@example.invalid", "commit", "-qm", "test");
+    git(
+      "-c",
+      "user.name=Fixture",
+      "-c",
+      "user.email=test@example.invalid",
+      "commit",
+      "-qm",
+      "test",
+    );
     return git("rev-parse", "HEAD");
   };
   git("init", "-q");
@@ -118,8 +162,12 @@ function workspaceFixture(t: TestContext) {
   writeFileSync(join(root, "AGENTS.md"), "instructions");
   f.write("auth.json", "synthetic");
   const env = {
-    CODEX_WORKSPACE: "true", GITHUB_WORKSPACE: root, CODEX_SUBSCRIPTION_BRANCH: "main",
-    GITHUB_EVENT_NAME: "workflow_dispatch", GITHUB_REF: "refs/heads/main", GITHUB_SHA: commit(),
+    CODEX_WORKSPACE: "true",
+    GITHUB_WORKSPACE: root,
+    CODEX_SUBSCRIPTION_BRANCH: "main",
+    GITHUB_EVENT_NAME: "workflow_dispatch",
+    GITHUB_REF: "refs/heads/main",
+    GITHUB_SHA: commit(),
   };
   return { ...f, root, env, commit };
 }
@@ -163,10 +211,17 @@ test("only blocked Docker namespaces select temporary home discovery, even on fa
 test("untrusted events, wrong checkouts, local instructions and tracked links fail before inference", t => {
   const { dir, root, env, run, commit } = workspaceFixture(t);
   for (const override of [
-    { CODEX_WORKSPACE: "yes" }, { CODEX_SUBSCRIPTION_BRANCH: "" }, { GITHUB_REF: "refs/heads/Main" },
-    { GITHUB_EVENT_NAME: "pull_request" }, { GITHUB_EVENT_NAME: "pull_request_target" },
-    { GITHUB_SHA: "0".repeat(40) }, { GITHUB_WORKSPACE: "" }, { GITHUB_WORKSPACE: dir },
-  ]) assert.equal(run({ ...env, ...override }).status, 1);
+    { CODEX_WORKSPACE: "yes" },
+    { CODEX_SUBSCRIPTION_BRANCH: "" },
+    { GITHUB_REF: "refs/heads/Main" },
+    { GITHUB_EVENT_NAME: "pull_request" },
+    { GITHUB_EVENT_NAME: "pull_request_target" },
+    { GITHUB_SHA: "0".repeat(40) },
+    { GITHUB_WORKSPACE: "" },
+    { GITHUB_WORKSPACE: dir },
+  ]) {
+    assert.equal(run({ ...env, ...override }).status, 1);
+  }
   writeFileSync(join(root, "AGENTS.override.md"), "injected");
   assert.match(run(env).stderr, /must match/);
   symlinkSync(join(dir, "auth.json"), join(root, ".agents/skills/example/link"));
@@ -177,7 +232,11 @@ test("untrusted events, wrong checkouts, local instructions and tracked links fa
 test("the distributed harness passes arbitrary prompts as data and forwards model settings", t => {
   assert.equal(engine, renderEngine());
   const { run, invoked } = fixture(t);
-  const r = run({ CODEX_SUBSCRIPTION_MODEL: "test-model", CODEX_REASONING_EFFORT: "high", CODEX_VERBOSITY: "low" });
+  const r = run({
+    CODEX_SUBSCRIPTION_MODEL: "test-model",
+    CODEX_REASONING_EFFORT: "high",
+    CODEX_VERBOSITY: "low",
+  });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout.trim(), "Codex: Arbitrary text, not an issue.");
   const { prompt, args } = invoked();
@@ -205,8 +264,10 @@ test("gateway servers use native MCP without exposing headers in arguments or ou
   const adapter = run({}, "adapter.cjs");
   assert.equal(adapter.status, 0, adapter.stderr);
   const r = run({
-    GH_AW_MCP_CONFIG: config, GH_AW_SAFE_OUTPUTS: "mock",
-    GH_AW_STARTUP_TIMEOUT: "35", GH_AW_TOOL_TIMEOUT: "80",
+    GH_AW_MCP_CONFIG: config,
+    GH_AW_SAFE_OUTPUTS: "mock",
+    GH_AW_STARTUP_TIMEOUT: "35",
+    GH_AW_TOOL_TIMEOUT: "80",
   });
   assert.equal(r.status, 0, r.stderr);
   const { prompt, args, header, bypass } = invoked();
@@ -219,20 +280,30 @@ test("gateway servers use native MCP without exposing headers in arguments or ou
   assert.match(mcp, /default_tools_approval_mode="approve"/);
   assert.equal(mcp.match(/startup_timeout_sec=35/g)?.length, 2);
   assert.equal(mcp.match(/tool_timeout_sec=80/g)?.length, 2);
-  assert.doesNotMatch([prompt, ...args, r.stdout, r.stderr].join(" "), /synthetic-header|upstream.invalid|command=/);
+  assert.doesNotMatch(
+    [prompt, ...args, r.stdout, r.stderr].join(" "),
+    /synthetic-header|upstream.invalid|command=/,
+  );
 });
 
 test("invalid settings or a missing or misdirected gateway fail before inference", t => {
   const { dir, run, write, config } = fixture(t);
   assert.equal(run({}, "adapter.cjs").status, 0);
-  write("external.json", JSON.stringify({ custom: { url: "http://example.org/mcp/custom", headers: {} } }));
+  write(
+    "external.json",
+    JSON.stringify({ custom: { url: "http://example.org/mcp/custom", headers: {} } }),
+  );
   for (const vars of [
-    { CODEX_SUBSCRIPTION_MODEL: "--oss" }, { CODEX_REASONING_EFFORT: 'high" --remote' },
-    { CODEX_AGENTS_ENABLED: "yes" }, { CODEX_AGENT_CONCURRENCY: "1.5" },
-    { CODEX_SANDBOX: "danger-full-access" }, { CODEX_SANDBOX: "read-only" },
+    { CODEX_SUBSCRIPTION_MODEL: "--oss" },
+    { CODEX_REASONING_EFFORT: 'high" --remote' },
+    { CODEX_AGENTS_ENABLED: "yes" },
+    { CODEX_AGENT_CONCURRENCY: "1.5" },
+    { CODEX_SANDBOX: "danger-full-access" },
+    { CODEX_SANDBOX: "read-only" },
     { GH_AW_MCP_CONFIG: config, GH_AW_TOOL_TIMEOUT: "0" },
     { GH_AW_MCP_CONFIG: config, GH_AW_STARTUP_TIMEOUT: "1,command='foo'" },
-    { GH_AW_SAFE_OUTPUTS: "required" }, { GH_AW_MCP_CONFIG: join(dir, "external.json") },
+    { GH_AW_SAFE_OUTPUTS: "required" },
+    { GH_AW_MCP_CONFIG: join(dir, "external.json") },
   ]) {
     assert.equal(run(vars).status, 1);
     assert.equal(existsSync(join(dir, "invoked")), false);
@@ -284,25 +355,40 @@ test("read-only sandbox bridges CODEX_EXEC_SERVER_URL through the broker and fai
         }
       }
     });
-    control.on("close", () => { controlClosed = true; });
+    control.on("close", () => {
+      controlClosed = true;
+    });
   });
   await new Promise<void>(r => brokerServer.listen(join(execDir, "broker.sock"), r));
   t.after(() => brokerServer.close());
 
-  const child = new Promise<{ status: number | null; stderr: string; stdout: string }>((resolve, reject) => {
-    const proc = spawn(process.execPath, [join(dir, "engine.cjs")], {
-      env: {
-        HOME: dir, TMPDIR: dir, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir,
-        GH_AW_PROMPT: join(dir, "prompt"), CODEX_SUBSCRIPTION_HOME: dir,
-        ...env, CODEX_SANDBOX: "read-only", CODEX_SUBSCRIPTION_EXEC: execDir,
-      },
-    });
-    let stdout = "", stderr = "";
-    proc.stdout.on("data", (d: Buffer) => { stdout += d.toString("utf8"); });
-    proc.stderr.on("data", (d: Buffer) => { stderr += d.toString("utf8"); });
-    proc.on("error", reject);
-    proc.on("close", (status: number | null) => resolve({ status, stderr, stdout }));
-  });
+  const child = new Promise<{ status: number | null; stderr: string; stdout: string }>(
+    (resolve, reject) => {
+      const proc = spawn(process.execPath, [join(dir, "engine.cjs")], {
+        env: {
+          HOME: dir,
+          TMPDIR: dir,
+          PATH: `${dir}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GH_AW_PROMPT: join(dir, "prompt"),
+          CODEX_SUBSCRIPTION_HOME: dir,
+          ...env,
+          CODEX_SANDBOX: "read-only",
+          CODEX_SUBSCRIPTION_EXEC: execDir,
+        },
+      });
+      let stdout = "",
+        stderr = "";
+      proc.stdout.on("data", (d: Buffer) => {
+        stdout += d.toString("utf8");
+      });
+      proc.stderr.on("data", (d: Buffer) => {
+        stderr += d.toString("utf8");
+      });
+      proc.on("error", reject);
+      proc.on("close", (status: number | null) => resolve({ status, stderr, stdout }));
+    },
+  );
   const res = await child;
   assert.equal(res.status, 0, res.stderr);
   const call = invoked();
@@ -352,7 +438,9 @@ test("internal PR review stages instructions strictly from the trusted base comm
   const execDir = join(dir, "pr-exec-broker");
   mkdirSync(execDir);
   const sessionName = `s-${"b".repeat(32)}.sock`;
-  const sessionServer = createServer(conn => conn.on("data", data => conn.end(`ECHO:${data.toString("utf8")}`)));
+  const sessionServer = createServer(conn =>
+    conn.on("data", data => conn.end(`ECHO:${data.toString("utf8")}`)),
+  );
   await new Promise<void>(r => sessionServer.listen(join(execDir, sessionName), r));
   t.after(() => sessionServer.close());
 
@@ -361,7 +449,9 @@ test("internal PR review stages instructions strictly from the trusted base comm
     let buf = "";
     control.on("data", chunk => {
       buf += chunk.toString("utf8");
-      if (!buf.includes("\n")) return;
+      if (!buf.includes("\n")) {
+        return;
+      }
       brokerPayload = JSON.parse(buf.trim());
       control.write(JSON.stringify({ ok: true, socket: sessionName }) + "\n");
     });
@@ -369,19 +459,29 @@ test("internal PR review stages instructions strictly from the trusted base comm
   await new Promise<void>(r => brokerServer.listen(join(execDir, "broker.sock"), r));
   t.after(() => brokerServer.close());
 
-  const sandboxRes = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
-    const proc = spawn(process.execPath, [join(dir, "engine.cjs")], {
-      env: {
-        HOME: dir, TMPDIR: dir, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir,
-        GH_AW_PROMPT: join(dir, "prompt"), CODEX_SUBSCRIPTION_HOME: dir,
-        ...prEnv, CODEX_SANDBOX: "read-only", CODEX_SUBSCRIPTION_EXEC: execDir,
-      },
-    });
-    let stderr = "";
-    proc.stderr.on("data", (d: Buffer) => { stderr += d.toString("utf8"); });
-    proc.on("error", reject);
-    proc.on("close", (status: number | null) => resolve({ status, stderr }));
-  });
+  const sandboxRes = await new Promise<{ status: number | null; stderr: string }>(
+    (resolve, reject) => {
+      const proc = spawn(process.execPath, [join(dir, "engine.cjs")], {
+        env: {
+          HOME: dir,
+          TMPDIR: dir,
+          PATH: `${dir}:${process.env.PATH}`,
+          RUNNER_TEMP: dir,
+          GH_AW_PROMPT: join(dir, "prompt"),
+          CODEX_SUBSCRIPTION_HOME: dir,
+          ...prEnv,
+          CODEX_SANDBOX: "read-only",
+          CODEX_SUBSCRIPTION_EXEC: execDir,
+        },
+      });
+      let stderr = "";
+      proc.stderr.on("data", (d: Buffer) => {
+        stderr += d.toString("utf8");
+      });
+      proc.on("error", reject);
+      proc.on("close", (status: number | null) => resolve({ status, stderr }));
+    },
+  );
   assert.equal(sandboxRes.status, 0, sandboxRes.stderr);
   assert.deepEqual(brokerPayload, { workspace: root, mode: "read-only", maskAgentPaths: true });
   const secondCall = invoked();
@@ -406,7 +506,10 @@ test("internal PR review stages instructions strictly from the trusted base comm
 
 test("local preview reads a standalone workflow without checkout, file list or output schema", t => {
   const { dir, write } = fixture(t);
-  write("custom.md", "---\nengine: codex-subscription\nmodel: my-model\n---\nSummarize.\n---\nKeep this.");
+  write(
+    "custom.md",
+    "---\nengine: codex-subscription\nmodel: my-model\n---\nSummarize.\n---\nKeep this.",
+  );
   const task = readTask(join(dir, "custom.md"));
   assert.equal(task.model, "my-model");
   assert.equal(task.prompt, "Summarize.\n---\nKeep this.");
@@ -417,7 +520,9 @@ test("review example grants read-only access to the staged inputs and stages any
   assert.equal(doc.on.workflow_dispatch.inputs.publish.default, false);
   assert.match(doc.if, /github\.event\.repository\.private == true/);
   assert.deepEqual(doc.permissions, { contents: "read" });
-  assert.deepEqual(doc["mcp-servers"].workspace.mounts, ["${{ runner.temp }}/review-input:/workspace:ro"]);
+  assert.deepEqual(doc["mcp-servers"].workspace.mounts, [
+    "${{ runner.temp }}/review-input:/workspace:ro",
+  ]);
   assert.equal(doc.tools["cli-proxy"], false);
   assert.equal(doc["safe-outputs"]["create-issue"].max, 1);
   assert.equal(doc["safe-outputs"]["create-issue"].staged, "${{ inputs.publish != true }}");
@@ -428,11 +533,15 @@ test("review example grants read-only access to the staged inputs and stages any
     const temp = join(dir, root);
     mkdirSync(temp);
     return spawnSync("bash", ["-c", doc.steps[0].run], {
-      cwd: dir, env: { PATH: process.env.PATH, RUNNER_TEMP: temp }, encoding: "utf8",
+      cwd: dir,
+      env: { PATH: process.env.PATH, RUNNER_TEMP: temp },
+      encoding: "utf8",
     });
   };
   const files = ["Dockerfile", "README.md", "docker-compose.yaml", "entrypoint.sh"];
-  for (const name of [...files, ".env"]) writeFileSync(join(dir, name), "fixture");
+  for (const name of [...files, ".env"]) {
+    writeFileSync(join(dir, name), "fixture");
+  }
   const result = stage("good");
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(readdirSync(join(dir, "good/review-input")).sort(), files);

@@ -1,0 +1,31 @@
+{
+  "plugins": ["typescript", "unicorn", "oxc", "import", "node"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "curly": "error",
+    "eqeqeq": "error",
+    "import/no-duplicates": "error",
+    "no-throw-literal": "error"
+  },
+  "overrides": [
+    {
+      "files": ["src/engine.ts"],
+      "rules": {
+        "no-restricted-imports": [
+          "error",
+          {
+            "patterns": [
+              {
+                "group": ["./*", "../*", "yaml", "typescript"],
+                "message": "src/engine.ts is embedded as standalone CommonJS and may only import Node.js built-ins (node:*)."
+              }
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "ignorePatterns": ["**/node_modules/**", ".build/**", ".codex/**", "engine/**"]
+}

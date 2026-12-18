@@ -1,0 +1,18 @@
+name: Set up project tools
+description: Install the selected mise tools and dependencies for Node.js jobs
+inputs:
+  tools:
+    description: Tools to install with mise
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5
+      with:
+        version: "2026.12.7"
+        install_args: ${{ inputs.tools }}
+        cache: true
+    - name: Install dependencies
+      if: contains(inputs.tools, 'pnpm')
+      shell: bash
+      run: pnpm install --frozen-lockfile --ignore-scripts

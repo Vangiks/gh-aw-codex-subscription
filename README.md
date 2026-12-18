@@ -17,9 +17,8 @@ MCP-серверы через шлюз `gh-aw`. В доверенной осно
 
 ```bash
 pnpm install --frozen-lockfile
-pnpm run typecheck
 pnpm run build
-pnpm test
+pnpm run check:project
 ```
 
 Исходник движка — [src/engine.ts](src/engine.ts). `build` генерирует один
