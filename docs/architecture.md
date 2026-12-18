@@ -62,34 +62,34 @@ flowchart TB
 
 ```mermaid
 flowchart LR
-  subgraph EngineRepo["1. Репозиторий движка"]
+  subgraph EngineRepo["1. Репозиторий движка (тег релиза vX.Y.Z)"]
     Src["src/engine.ts + src/cli.ts"] -->|"pnpm run build"| Md["engine/codex-subscription.md"]
   end
 
   subgraph ConsumerRepo["2. Приватный репозиторий потребителя"]
-    Shared[".github/workflows/shared/codex-subscription.md"]
     TaskMd[".github/workflows/review.md"]
+    Cached[".github/aw/imports/.../engine_codex-subscription.md"]
     LockYml[".github/workflows/review.lock.yml"]
     ActionsLock[".github/aw/actions-lock.json"]
 
-    Shared -->|"imports"| TaskMd
+    TaskMd -->|"gh aw compile --strict"| Cached
     TaskMd -->|"gh aw compile --strict"| LockYml
     TaskMd -->|"фиксация SHA"| ActionsLock
   end
 
-  subgraph HostVM["3. Выделенная VM с runner"]
+  subgraph HostVM["3. Выделенная VM с runner (тот же тег vX.Y.Z)"]
     CacheJson[".build/cache.json"]
     LocalImg["Образ gh-aw-codex-subscription:local"]
     CacheJson -->|"docker compose build"| LocalImg
   end
 
-  Md -->|"копирование файла"| Shared
+  Md -->|"imports: ...@vX.Y.Z (или shared/ до релиза)"| TaskMd
   LockYml -.->|"опционально: pnpm run setup --cache"| CacheJson
 ```
 
-1. `pnpm run build` генерирует [engine/codex-subscription.md](../engine/codex-subscription.md) с двумя встроенными CommonJS-артефактами: `behaviors.mcp.config-adapter` и `behaviors.harness-script`.
-2. Потребитель копирует этот файл в `.github/workflows/shared/codex-subscription.md`, импортирует его в своём Markdown-workflow и выполняет `gh aw compile --strict`.
-3. Компилятор `gh-aw` встраивает оба скрипта внутрь сгенерированного `.lock.yml`. Поэтому после обновления движка в проекте потребителя всегда требуется повторная компиляция.
+1. `pnpm run build` генерирует [engine/codex-subscription.md](../engine/codex-subscription.md) с двумя встроенными CommonJS-артефактами: `behaviors.mcp.config-adapter` и `behaviors.harness-script`. При выпуске релиза (через тег `vX.Y.Z`) этот файл фиксируется в Git-теге репозитория движка.
+2. Потребитель указывает `imports: [Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@vX.Y.Z]` в своём Markdown-workflow и выполняет `gh aw compile --strict` (для невыпущенных локальных правок поддерживается локальный vendoring через `.github/workflows/shared/codex-subscription.md`).
+3. Компилятор `gh-aw` резолвит тег в неизменяемый SHA коммита, сохраняет копию в `.github/aw/imports/` и встраивает оба скрипта внутрь сгенерированного `.lock.yml`. Поэтому при переходе на новый тег релиза в проекте потребителя всегда требуется повторная компиляция, а на VM — пересборка образа на том же теге.
 4. При необходимости ускорить холодный старт администратор передаёт проверенный `.lock.yml` в `pnpm run setup --cache`: SHA публичных Actions сохраняются в `/opt/action-archives` внутри образа, а образ AWF по digest скачивается заранее перед стартом `Runner.Listener`.
 
 ---

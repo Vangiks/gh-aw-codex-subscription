@@ -45,8 +45,9 @@ pnpm run doctor --live    # один реальный запрос без фай
 `pnpm preview путь/к/workflow.md` отправляет только текст задания.
 Для передачи дополнительных данных используйте `--stdin`. Этот режим
 не подключает MCP, не читает checkout и ничего не публикует.
-Для GitHub Actions скопируйте движок, импортируйте его и укажите
-`engine: codex-subscription` с [настройками runner и sandbox](docs/configuration.md).
+Для GitHub Actions импортируйте движок по тегу релиза
+(`Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.1.0`) <!-- x-release-please-version --> и укажите
+`engine: { id: codex-subscription }` с [настройками runner и sandbox](docs/configuration.md).
 
 - [Архитектура движка, контейнеров и песочницы](docs/architecture.md)
 - [Установка и регистрация одноразового runner](docs/installation.md)

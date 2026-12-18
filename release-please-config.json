@@ -1,0 +1,19 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "bootstrap-sha": "c2c2c5a08d1d1a61b2fdd1d40c3ac28942bfc962",
+  "packages": {
+    ".": {
+      "release-type": "node",
+      "initial-version": "0.1.0",
+      "include-component-in-tag": false,
+      "include-v-in-tag": true,
+      "bump-minor-pre-major": true,
+      "extra-files": [
+        "README.md",
+        "docs/installation.md",
+        "docs/configuration.md",
+        "docs/workflows/repository-review.md"
+      ]
+    }
+  }
+}

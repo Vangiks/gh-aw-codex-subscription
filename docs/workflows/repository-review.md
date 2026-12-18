@@ -46,8 +46,9 @@ safe-outputs:
     max: 1
     report-as-issue: false
 imports:
-  - shared/codex-subscription.md
-engine: codex-subscription
+  - Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.1.0 # x-release-please-version
+engine:
+  id: codex-subscription
 tools:
   cli-proxy: false
   github: false
