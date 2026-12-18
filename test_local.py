@@ -8,15 +8,27 @@ import unittest
 
 import yaml
 
+from cache_actions import actions
+
 
 ROOT = Path(__file__).resolve().parent
 
 
 class LocalRunnerTest(unittest.TestCase):
+    def test_action_cache_uses_only_agent_pins(self):
+        sha = "a" * 40
+        step = {"uses": f"example/tools/setup@{sha}"}
+        workflow = {"jobs": {"agent": {"steps": [step, step, {"run": "true"}]}}}
+        self.assertEqual(actions(workflow), [("example/tools", sha)])
+        step["uses"] = "example/tools/setup@main"
+        with self.assertRaises(ValueError):
+            actions(workflow)
+
     def test_only_listener_needs_privileges(self):
         services = yaml.safe_load((ROOT / "compose.yaml").read_text())["services"]
         self.assertFalse(services["codex"].get("privileged"))
         self.assertEqual(services["runner"]["profiles"], ["actions"])
+        self.assertEqual(services["runner"]["cgroup"], "private")
         for service in services.values():
             self.assertNotIn("ports", service)
             self.assertIn("session:/var/lib/gh-aw-codex", service["volumes"])

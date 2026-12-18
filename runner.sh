@@ -53,11 +53,31 @@ case "${1:-}" in
     python3 -c 'import yaml'
     test -w "$home"
     ;;
-  listen)
-    check_login </dev/null
+  listen|check-docker)
+    if [[ "$1" == listen ]]; then check_login </dev/null; fi
+    # As in Moby's hack/dind, keep the cgroup v2 parent free of processes
+    # before delegating resource controllers to AWF's nested containers.
+    # Compose gives this runner its own private cgroup namespace.
+    if [[ -f /sys/fs/cgroup/cgroup.controllers ]]; then
+      sudo -n bash -eu -c '
+        grep -qx "0::/" /proc/self/cgroup || { echo "Private cgroup namespace required" >&2; exit 1; }
+        cd /sys/fs/cgroup
+        mkdir -p init
+        mapfile -t pids < cgroup.procs
+        for pid in "${pids[@]}"; do
+          echo "$pid" > init/cgroup.procs || ! kill -0 "$pid" 2>/dev/null
+        done
+        read -ra controllers < cgroup.controllers
+        printf "+%s " "${controllers[@]}" > cgroup.subtree_control
+      ' </dev/null
+    fi
     # One filesystem for the runner and daemon: AWF bind mounts must resolve
     # to the same /tmp, tools, workspace and Codex session paths.
-    sudo -n dockerd --host=unix:///var/run/docker.sock </dev/null &
+    # Concurrent AWF pulls share layers. The classic image store retries
+    # interrupted layer downloads instead of locking containerd snapshots.
+    sudo -n dockerd --host=unix:///var/run/docker.sock \
+      --feature containerd-snapshotter=false --max-download-attempts=8 \
+      --log-level=warn </dev/null &
     daemon=$!
     for _ in {1..60}; do
       docker info >/dev/null 2>&1 && break
@@ -65,14 +85,27 @@ case "${1:-}" in
       sleep 1
     done
     docker info >/dev/null
+    if [[ "$1" == check-docker ]]; then
+      # Use only the runner's own binaries, without pulling a test image.
+      tar -C / -chf - bin/true lib/x86_64-linux-gnu/libc.so.6 lib64/ld-linux-x86-64.so.2 \
+        | docker import - runner-check >/dev/null
+      docker run --rm --network none --memory 128m --pids-limit 32 runner-check /bin/true
+      exit
+    fi
     IFS= read -r config
     [[ -n "$config" ]] || exit 1
+    # gh-aw caps each parallel pull at five minutes. Warm the largest image
+    # separately on slow links; the job still verifies its own pinned digest.
+    agent=$(sed -n 's/^# gh-aw-manifest: //p' /opt/cache/subscription-smoke.lock.yml |
+      jq -er '.containers[].pinned_image | select(startswith("ghcr.io/github/gh-aw-firewall/agent:"))')
+    echo "Preparing AWF agent before accepting a job..."
+    timeout 20m docker pull --quiet "$agent"
     unset ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT
     export ACTIONS_RUNNER_INPUT_JITCONFIG="$config"
     exec ./bin/Runner.Listener run </dev/null
     ;;
   *)
-    echo "Expected login, login-browser, status, smoke, check or listen" >&2
+    echo "Expected login, login-browser, status, smoke, check, check-docker or listen" >&2
     exit 2
     ;;
 esac

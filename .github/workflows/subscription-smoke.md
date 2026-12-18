@@ -19,7 +19,9 @@ safe-outputs:
   report-missing-tool: false
   report-missing-data: false
   report-incomplete: false
-  noop: false
+  noop:
+    max: 1
+    report-as-issue: false
 imports:
   - shared/codex-subscription.md
 engine:

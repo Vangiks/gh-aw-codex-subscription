@@ -61,6 +61,16 @@ engine:
         const expected = process.env.CODEX_SUBSCRIPTION_EXPECT;
         if (expected && answer !== expected) throw new Error("Unexpected smoke test response");
         for (const line of answer.split(/\r?\n/)) console.log("Codex: " + line);
+        // A successful CLI exit is not a terminal result for gh-aw. Only
+        // acknowledge a verified probe, never arbitrary generated output.
+        if (expected && process.env.GH_AW_SAFE_OUTPUTS) {
+          const message = "Codex returned the expected response using ChatGPT login.";
+          const receipt = spawnSync("safeoutputs", ["noop", JSON.stringify({ message })], {
+            cwd, timeout: 15000, stdio: "inherit",
+          });
+          if (receipt.error) throw receipt.error;
+          if (receipt.status !== 0) throw new Error("Failed to record safeoutputs noop");
+        }
       } finally {
         rmSync(cwd, { recursive: true, force: true });
       }

@@ -30,9 +30,11 @@ class SubscriptionTest(unittest.TestCase):
         home = execution["env"]["CODEX_SUBSCRIPTION_HOME"]
         self.assertIn(f"--mount {home}:{home}:rw", execution["run"])
         self.assertIn("awf --config", execution["run"])
+        self.assertIn("mcp-cli/bin", execution["run"])
+        self.assertIn("GH_AW_SAFE_OUTPUTS", execution["env"])
         self.assertEqual(execution["env"]["CODEX_SUBSCRIPTION_EXPECT"], "CODEX_SUBSCRIPTION_OK")
 
-    def invoke(self, login, response="CODEX_SUBSCRIPTION_OK", exit_code=0):
+    def invoke(self, login, response="CODEX_SUBSCRIPTION_OK", exit_code=0, receipt_exit=None):
         with tempfile.TemporaryDirectory() as tmp:
             fake = Path(tmp) / "codex"
             fake.write_text(f"""#!/usr/bin/env python3
@@ -52,6 +54,18 @@ sys.exit({exit_code})
 """)
             fake.chmod(0o700)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"])
+            env.pop("GH_AW_SAFE_OUTPUTS", None)
+            if receipt_exit is not None:
+                env["GH_AW_SAFE_OUTPUTS"] = str(Path(tmp) / "outputs.jsonl")
+                tool = Path(tmp) / "safeoutputs"
+                tool.write_text(f"""#!/usr/bin/env python3
+import json, sys
+assert sys.argv[1] == "noop"
+assert json.loads(sys.argv[2])["message"]
+print("noop called")
+sys.exit({receipt_exit})
+""")
+                tool.chmod(0o700)
             for name in ("OPENAI_API_KEY", "CODEX_API_KEY", "OPENAI_BASE_URL", "GITHUB_TOKEN"):
                 env[name] = "must-not-be-passed"
             return subprocess.run(
@@ -69,9 +83,17 @@ sys.exit({exit_code})
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("ChatGPT login required", result.stderr)
 
+    def test_require_noop_receipt_in_workflow(self):
+        success = self.invoke("Logged in using ChatGPT", receipt_exit=0)
+        self.assertEqual(success.returncode, 0, success.stderr)
+        self.assertEqual(success.stdout.count("noop called"), 1)
+        failed = self.invoke("Logged in using ChatGPT", receipt_exit=1)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("Failed to record safeoutputs", failed.stderr)
+
     def test_wrong_response_or_failed_command(self):
         for reply, code in [("unexpected", 0), ("", 0), ("CODEX_SUBSCRIPTION_OK", 1)]:
             with self.subTest(reply=reply, code=code):
-                result = self.invoke("Logged in using ChatGPT", reply, code)
+                result = self.invoke("Logged in using ChatGPT", reply, code, receipt_exit=0)
                 self.assertNotEqual(result.returncode, 0)
                 self.assertEqual(result.stdout, "")

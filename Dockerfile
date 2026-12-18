@@ -20,6 +20,9 @@ RUN for attempt in 1 2 3 4 5; do \
 
 # The runner image includes the static Docker engine but not the Compose plugin.
 COPY --from=cli /usr/local/libexec/docker/cli-plugins/docker-compose /usr/local/lib/docker/cli-plugins/docker-compose
+ENV ACTIONS_RUNNER_ACTION_ARCHIVE_CACHE=/opt/action-archives
+COPY cache_actions.py .github/workflows/subscription-smoke.lock.yml /opt/cache/
+RUN python3 /opt/cache/cache_actions.py
 COPY smoke.py /opt/probe/
 COPY .github/workflows/ /opt/probe/.github/workflows/
 COPY --chmod=755 runner.sh /usr/local/bin/subscription-runner

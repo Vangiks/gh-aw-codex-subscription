@@ -1,5 +1,7 @@
 **
 !runner.sh
 !smoke.py
+!cache_actions.py
+!.github/workflows/subscription-smoke.lock.yml
 !.github/workflows/subscription-smoke.md
 !.github/workflows/shared/codex-subscription.md
