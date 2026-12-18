@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { parseArgs } from "node:util";
 import ts from "typescript";
 import { parse, stringify } from "yaml";
-import { sessionHome, taskFromWorkflow, type Task } from "./engine.ts";
+import { execBrokerDir, sessionHome, taskFromWorkflow, type Task } from "./engine.ts";
 import { cachePlan, compose, start } from "./runner.ts";
 
 const engineFile = "engine/codex-subscription.md";
@@ -46,10 +46,11 @@ export function renderEngine() {
         "mcp-config-env-var": "GH_AW_MCP_CONFIG",
         env: {
           CODEX_SUBSCRIPTION_HOME: sessionHome,
+          CODEX_SUBSCRIPTION_EXEC: execBrokerDir,
           CODEX_SUBSCRIPTION_BRANCH: "${{ github.event.repository.private == true && github.event.repository.default_branch || '' }}",
         },
       },
-      "harness-script": outputText + "runWorkflow();\n",
+      "harness-script": outputText + "runWorkflow().catch(error => { console.error(error); process.exitCode = 1; });\n",
     },
   };
   return "---\n# Generated from src/engine.ts by pnpm run build.\n" +

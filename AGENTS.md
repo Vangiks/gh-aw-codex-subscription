@@ -21,9 +21,11 @@
   в том же коммите. `gh aw compile` встраивает код в `.lock.yml`: простая
   замена Markdown в проекте потребителя не обновляет исполняемый workflow.
 - `src/runner.ts` — запуск одноразового JIT runner и прогрев образа;
-  `src/auth.ts` — вход и локальный preview; `entrypoint.sh`, `Dockerfile`
-  и `docker-compose.yaml` — окружение исполнения. `src/e2e.ts` — проверка
-  локальной сборки в отдельном приватном репозитории.
+  `src/sandbox.ts` — брокер изолированного `codex-exec-server` для чтения
+  файлов и Git без доступа к сессии и сети; `src/auth.ts` — вход и локальный
+  preview; `entrypoint.sh`, `Dockerfile` и `docker-compose.yaml` — окружение
+  исполнения. `src/e2e.ts` — проверка локальной сборки в отдельном приватном
+  репозитории.
 - В основном проекте оставляй `.github/workflows/ci.yml`. Тестовые skills,
   контрольные данные и живые workflow находятся в отдельном проекте
   `Vangiks/gh-aw-codex-subscription-e2e`. Не подменяй ими этот `AGENTS.md`.
@@ -109,9 +111,10 @@ pnpm e2e test workspace
 | `pnpm e2e verify RUN_ID` | Проверить артефакты завершённого запуска без нового вызова модели |
 | `pnpm e2e test session` | Проверить подписку и один `noop` |
 | `pnpm e2e test workspace` | Корневые инструкции, два skill, передача заданий субагентам |
+| `pnpm e2e test sandbox` | Чтение файлов (`rg`, `cat`, `find`) и Git в изолированном `codex-exec-server` |
 | `pnpm e2e test github-mcp` | Чтение тестового файла через GitHub MCP |
 | `pnpm e2e test delegation` | Два чтения тестового файла и объединённый результат |
-| `pnpm e2e test --all` | Последовательно запустить четыре сценария без создания Issues |
+| `pnpm e2e test --all` | Последовательно запустить пять сценариев без создания Issues |
 | `pnpm e2e test issue` | Создать настоящую Issue на стенде. Только с отдельного разрешения |
 
 `run` и `test` сами запускают одноразовый runner с меткой конкретного запуска.
@@ -180,10 +183,15 @@ gh run watch RUN_ID -R OWNER/REPO --exit-status
   `push` или `schedule`. Не обходи проверку изменений и ссылок в инструкциях,
   `.agents` и `.codex`. Для PR `activation-context: base` не восстанавливает
   `.codex` и `AGENTS.override.md` у этого движка.
-- Не включай `--trust`, shell, hooks, плагины или полный доступ к диску для
-  обхода ошибок sandbox. При запрете namespace `bubblewrap` движок подключает
-  проверенные инструкции через временные домашние каталоги, не расширяя права.
-  `tools.bash` и `tools.edit` не включают локальные инструменты Codex.
+- Не включай `--trust`, локальный shell в контейнере сессии, hooks, плагины
+  или полный доступ к диску для обхода ошибок sandbox. При запрете namespace
+  `bubblewrap` движок подключает проверенные инструкции через временные
+  домашние каталоги, не расширяя права. `tools.bash` и `tools.edit` не
+  включают локальные инструменты Codex. Для безопасного чтения файлов и Git
+  используется `CODEX_SANDBOX: "read-only"` с монтированием
+  `/run/gh-aw-codex-exec:/run/gh-aw-codex-exec:ro`: команды выполняются в
+  отдельном одноразовом контейнере `codex-exec-server` (`--network none`,
+  `--read-only`, `GITHUB_WORKSPACE:ro`, без `auth.json` и `docker.sock`).
 - В Codex CLI 0.177.4 `multi_agent_v1` раскрывает `$skill` в первом сообщении
   субагенту, `multi_agent_v2` может передать имя как текст. Для совместимости
   указывай skills в исходном задании и проси родителя передать каждому

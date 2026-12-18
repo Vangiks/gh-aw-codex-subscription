@@ -60,6 +60,10 @@ as its message. Also print the translation as your final answer.
   одновременно открытых дочерних сессий, а не число обязательных запусков.
 - `CODEX_WORKSPACE`: `"true"` включает [Native Workspace](#native-workspace)
   в Actions. По умолчанию выключен.
+- `CODEX_SANDBOX`: `"read-only"` или `"disabled"` — включить
+  [безопасное чтение файлов и Git](#безопасное-чтение-файлов-и-git) через
+  отдельный изолированный контейнер `codex-exec-server` (требует
+  `CODEX_WORKSPACE: "true"`). По умолчанию выключен.
 
 Не все модели поддерживают все значения. `gh-aw` v1.4.8 не передаёт `engine.args`
 и `engine.config` в скрипт этого custom engine. Произвольные параметры CLI,
@@ -150,8 +154,9 @@ skill для родителя, поэтому этот способ не изо�
 
 Вложенные `src/AGENTS.md`
 не загружаются при старте из корня. Скрипты skills, shell и локальный Git
-для модели не включаются. Для чтения остальных файлов по-прежнему нужен MCP.
-`preview` не монтирует checkout даже с этой настройкой.
+в этом режиме без `CODEX_SANDBOX` не включаются. Для чтения остальных файлов
+используйте MCP или режим `CODEX_SANDBOX: "read-only"` ниже.
+`preview` не монтирует checkout даже с этими настройками.
 
 Движок проверяет приватность, событие (`workflow_dispatch`, `push` или
 `schedule`), точное имя основной ветки и совпадение `HEAD` с `GITHUB_SHA`.
@@ -171,6 +176,40 @@ skill для родителя, поэтому этот способ не изо�
 инструкции и `.agents/skills` через временные домашние каталоги Codex.
 В этом случае skills видны как пользовательские, а не проектные. Профиль
 доступа не расширяется. При других ошибках проверки sandbox запуск отменяется.
+
+## Безопасное чтение файлов и Git
+
+Чтобы разрешить модели и субагентам выполнять команды чтения (`cat`, `rg`,
+`find`, `git diff`, `git log`, `git show`, `git status`) без доступа к
+`auth.json` и секретам runner, включите `CODEX_SANDBOX: "read-only"` и
+смонтируйте каталог сокета брокера в режиме `ro`:
+
+```yaml
+engine:
+  id: codex-subscription
+  env:
+    CODEX_WORKSPACE: "true"
+    CODEX_SANDBOX: "read-only"
+    CODEX_AGENTS_ENABLED: "true"
+sandbox:
+  agent:
+    mounts:
+      - /opt/codex:/opt/codex:ro
+      - /var/lib/gh-aw-codex:/var/lib/gh-aw-codex:rw
+      - /run/gh-aw-codex-exec:/run/gh-aw-codex-exec:ro
+```
+
+Runner запускает локальный брокер песочницы на `/run/gh-aw-codex-exec/broker.sock`.
+Перед стартом модели движок запрашивает у брокера одноразовый контейнер с
+`codex-exec-server` (`--network none`, `--read-only`, `--cap-drop ALL`,
+`no-new-privileges`) и монтированием только проверенного `GITHUB_WORKSPACE`
+в режиме `ro`. Все вызовы `exec_command` родителя и субагентов выполняются
+в этом изолированном контейнере без сети, без `auth.json`, без `docker.sock`
+и без переменных окружения runner. Сессия ChatGPT и вызовы MCP-шлюза остаются
+в основном контейнере AWF. При отсутствии сокета брокера, активных учётных
+данных в `.git/config` или нарушении условий `CODEX_WORKSPACE` задание
+завершается с ошибкой до запроса к модели. По окончании запроса контейнер
+исполнения сразу удаляется.
 
 ## Локальные команды
 

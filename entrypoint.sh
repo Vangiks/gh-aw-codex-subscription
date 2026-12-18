@@ -14,7 +14,9 @@ case "${1:-}" in
     docker compose version
     gh --version
     codex --version
+    rg --version
     test -x /opt/codex/bin/codex-code-mode-host
+    test -x /opt/codex/bin/codex-exec-server
     node --version
     test -w /var/lib/gh-aw-codex
     exit
@@ -58,6 +60,17 @@ if [[ "$1" == check-docker ]]; then
   docker run --rm --network none --memory 128m --pids-limit 32 runner-check /bin/true
   exit
 fi
+
+sudo -n install -d -m 755 -o runner -g runner /run/gh-aw-codex-exec
+mkdir -p /home/runner/_work
+node /opt/subscription/src/sandbox.ts /home/runner/_work </dev/null &
+broker=$!
+for _ in {1..50}; do
+  [[ -S /run/gh-aw-codex-exec/broker.sock ]] && break
+  kill -0 "$broker"
+  sleep 0.1
+done
+[[ -S /run/gh-aw-codex-exec/broker.sock ]]
 
 IFS= read -r config
 [[ -n "$config" ]] || exit 1
