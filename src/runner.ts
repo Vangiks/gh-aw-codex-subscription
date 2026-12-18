@@ -11,7 +11,7 @@ export function compose(args: string[], input?: string) {
   if (result.status !== 0) throw new Error(`Docker Compose failed: ${result.signal || result.status}`);
 }
 
-export function start(repo: string) {
+export function start(repo: string, runId?: number) {
   if (!/^[\w-]+\/[\w.-]+$/.test(repo) || ["..", "."].includes(repo.split("/")[1])) {
     throw new Error("Expected OWNER/REPO");
   }
@@ -22,13 +22,16 @@ export function start(repo: string) {
     throw new Error("Only trusted private repositories are supported");
   }
   compose(["run", "--rm", "-T", "codex", "status"]);
+  const label = runId ? `codex-e2e-${runId}` : "codex-subscription";
   // Pass the one-job configuration via stdin, not an argument or a persistent file.
   const config = api("/actions/runners/generate-jitconfig", "-X", "POST",
-    "-f", "name=codex-subscription-local", "-F", "runner_group_id=1",
-    "-f", "labels[]=self-hosted", "-f", "labels[]=linux", "-f", "labels[]=codex-subscription",
+    "-f", `name=${runId ? label : "codex-subscription-local"}`, "-F", "runner_group_id=1",
+    "-f", "labels[]=self-hosted", "-f", "labels[]=linux", "-f", `labels[]=${label}`,
     "--jq", ".encoded_jit_config // empty");
   if (!config) throw new Error("Missing runner configuration");
-  compose(["run", "--rm", "-T", "runner"], config + "\n");
+  // A cancelled dispatch must not leave a listener holding the session indefinitely.
+  const runner = runId ? ["--entrypoint", "timeout", "runner", "40m", "subscription-runner", "listen"] : ["runner"];
+  compose(["run", "--rm", "-T", ...runner], config + "\n");
 }
 
 // Optional optimization: prefetch pinned dependencies from a consumer's lock.
