@@ -49,6 +49,7 @@ pnpm run doctor --live    # один реальный запрос без фай
 Для GitHub Actions скопируйте движок, импортируйте его и укажите
 `engine: codex-subscription` с [настройками runner и sandbox](docs/configuration.md).
 
+- [Архитектура движка, контейнеров и песочницы](docs/architecture.md)
 - [Установка и регистрация одноразового runner](docs/installation.md)
 - [Настройки, безопасность и локальная разработка](docs/configuration.md)
 - [Пример ревью с предпросмотром Issue](docs/workflows/repository-review.md)
