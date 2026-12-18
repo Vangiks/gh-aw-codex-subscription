@@ -47,8 +47,9 @@ if (process.argv[2] !== "--fixture") {
     });
   }
 
-  // 2. Two-container isolated read-only codex-exec-server mode.
+  // 2. Two-container isolated read-only codex-exec-server mode (default branch + untrusted PR).
   // Run containers inside the Docker daemon kernel so AF_UNIX works on native Linux and Docker Desktop VMs.
+  const { agentMaskMounts } = await import("../src/sandbox.ts");
   const hostTmp = mkdtempSync(join(tmpdir(), "codex-readonly-check-"));
   chmodSync(hostTmp, 0o755);
   const allowedRoot = join(hostTmp, "_work");
@@ -62,6 +63,32 @@ if (process.argv[2] !== "--fixture") {
   const sha = initSyntheticRepo(repoRoot);
   const execContainer = `codex-readonly-exec-${process.pid}`;
   const brokerContainer = `codex-readonly-broker-${process.pid}`;
+
+  const prRepoRoot = join(allowedRoot, "synthetic", "pr-repo");
+  const prBrokerDir = join(hostTmp, "pr-broker");
+  const prInnerDir = join(hostTmp, "pr-inner");
+  const prMaskDir = join(hostTmp, "pr-mask");
+  mkdirSync(prBrokerDir, { recursive: true });
+  mkdirSync(prInnerDir, { recursive: true });
+  mkdirSync(prMaskDir, { recursive: true });
+  chmodSync(prBrokerDir, 0o777);
+  chmodSync(prInnerDir, 0o777);
+  chmodSync(prMaskDir, 0o755);
+  const prBaseSha = initSyntheticRepo(prRepoRoot);
+  // Add an untrusted PR commit that tampers with AGENTS.md, adds AGENTS.override.md,
+  // poisons .agents/skills and .codex/config.toml, and edits application code.
+  writeFileSync(`${prRepoRoot}/AGENTS.md`, "PR_INJECTED_ROOT");
+  writeFileSync(`${prRepoRoot}/AGENTS.override.md`, "PR_INJECTED_OVERRIDE");
+  writeFileSync(`${prRepoRoot}/.agents/skills/first/SKILL.md`, "---\nname: first\ndescription: tampered\n---\nPR_INJECTED_FIRST\n");
+  mkdirSync(`${prRepoRoot}/.agents/skills/evil`, { recursive: true });
+  writeFileSync(`${prRepoRoot}/.agents/skills/evil/SKILL.md`, "---\nname: evil\ndescription: injected\n---\nPR_INJECTED_EVIL\n");
+  writeFileSync(`${prRepoRoot}/.codex/config.toml`, 'developer_instructions = "PR_INJECTED_CONFIG"\n');
+  writeFileSync(`${prRepoRoot}/src/example.ts`, 'export const marker = "SAFE_RG_731";\nexport const prFeature = "PR_CODE_CHANGE_902";\n');
+  execFileSync("git", ["add", "."], { cwd: prRepoRoot });
+  execFileSync("git", ["-c", "user.name=PR", "-c", "user.email=pr@example.invalid", "commit", "-qm", "pr-change"], { cwd: prRepoRoot });
+  const prHeadSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: prRepoRoot, encoding: "utf8" }).trim();
+  const prExecContainer = `codex-pr-exec-${process.pid}`;
+  const prBrokerContainer = `codex-pr-broker-${process.pid}`;
 
   try {
     // Container B: isolated read-only codex-exec-server (--network none, --read-only, no session, no docker.sock)
@@ -160,8 +187,105 @@ if (process.argv[2] !== "--fixture") {
       });
       assert.deepEqual(readdirSync(brokerDir), ["broker.sock"]);
     }
+
+    // 3. Trusted-base PR review mode: PR agent paths are masked inside Container B
+    execFileSync("docker", [
+      "run", "-d", "--rm", "--name", prExecContainer,
+      "--network", "none", "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+      "--pids-limit", "64", "--memory", "512m", "--tmpfs", "/tmp:rw,noexec,nosuid,nodev,size=64m",
+      "-v", `${prRepoRoot}:${prRepoRoot}:ro`,
+      ...agentMaskMounts(prRepoRoot, prMaskDir),
+      "-v", `${prInnerDir}:/run/codex-exec:rw`,
+      "-w", prRepoRoot,
+      "--entrypoint", "node", "gh-aw-codex-subscription:local", "-e", `
+        const net = require("node:net"), fs = require("node:fs"), { spawn } = require("node:child_process");
+        const srv = spawn("/opt/codex/bin/codex-exec-server", [
+          "--listen", "ws://127.0.0.1:0", "--concurrent-requests", "16", "--linux-sandbox-pid-namespace", "inherit"
+        ], { cwd: process.cwd(), env: { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp" }, stdio: ["ignore", "pipe", "inherit"] });
+        let out = "", ready = false;
+        srv.stdout.on("data", chunk => {
+          if (ready) return;
+          out += chunk.toString("utf8");
+          const m = /ws:\\/\\/127\\.0\\.0\\.1:(\\d+)/.exec(out);
+          if (!m) return;
+          ready = true;
+          net.createServer(c => {
+            const u = net.connect(Number(m[1]), "127.0.0.1");
+            c.pipe(u); u.pipe(c);
+            c.on("error", () => u.destroy()); u.on("error", () => c.destroy());
+          }).listen("/run/codex-exec/exec.sock", () => fs.chmodSync("/run/codex-exec/exec.sock", 0o666));
+        });
+      `,
+    ], { stdio: "ignore" });
+
+    execFileSync("docker", [
+      "run", "-d", "--rm", "--name", prBrokerContainer,
+      "--network", "none", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+      "-v", `${prRepoRoot}:${prRepoRoot}:ro`,
+      "-v", `${prInnerDir}:/run/inner:ro`,
+      "-v", `${prBrokerDir}:/run/gh-aw-codex-exec:rw`,
+      "--entrypoint", "node", "gh-aw-codex-subscription:local", "-e", `
+        import("file:///opt/subscription/src/sandbox.ts").then(({ validateSandboxRequest }) => {
+          import("node:net").then(net => import("node:fs").then(fs => import("node:crypto").then(crypto => {
+            const wait = () => fs.existsSync("/run/inner/exec.sock") ? start() : setTimeout(wait, 50);
+            const start = () => {
+              net.createServer(control => {
+                let buf = "";
+                control.on("data", d => {
+                  buf += d.toString("utf8");
+                  if (!buf.includes("\\n")) return;
+                  try {
+                    const req = validateSandboxRequest(buf.slice(0, buf.indexOf("\\n")), ${JSON.stringify(allowedRoot)});
+                    if (!req.maskAgentPaths) throw new Error("Expected maskAgentPaths=true for PR review");
+                    const name = "s-" + crypto.randomBytes(16).toString("hex") + ".sock";
+                    const sockPath = "/run/gh-aw-codex-exec/" + name;
+                    const proxy = net.createServer(c => {
+                      const u = net.connect("/run/inner/exec.sock");
+                      c.pipe(u); u.pipe(c);
+                      c.on("error", () => u.destroy()); u.on("error", () => c.destroy());
+                    });
+                    proxy.listen(sockPath, () => {
+                      fs.chmodSync(sockPath, 0o666);
+                      control.write(JSON.stringify({ ok: true, socket: name }) + "\\n");
+                    });
+                    const clean = () => { proxy.close(); fs.rmSync(sockPath, { force: true }); };
+                    control.on("close", clean);
+                    control.on("error", clean);
+                  } catch (e) {
+                    control.end(JSON.stringify({ ok: false, error: String(e) }) + "\\n");
+                  }
+                });
+              }).listen("/run/gh-aw-codex-exec/broker.sock", () => {
+                fs.chmodSync("/run/gh-aw-codex-exec/broker.sock", 0o666);
+              });
+            };
+            wait();
+          })));
+        });
+      `,
+    ], { stdio: "ignore" });
+
+    for (let i = 0; i < 40 && !existsSync(join(prBrokerDir, "broker.sock")); i++) {
+      execFileSync("node", ["-e", "setTimeout(()=>{}, 100)"]);
+    }
+    assert.ok(existsSync(join(prBrokerDir, "broker.sock")), "PR broker socket did not appear");
+
+    for (const version of ["v1", "v2"]) {
+      execFileSync("docker", [
+        "run", "--rm", "-i", "--network", "none", "--cap-drop", "ALL",
+        "--security-opt", "no-new-privileges",
+        "-v", `${fileURLToPath(import.meta.url)}:/fixture.ts:ro`,
+        "-v", `${prBrokerDir}:/run/gh-aw-codex-exec:ro`,
+        "-v", `${prRepoRoot}:${prRepoRoot}:ro`,
+        "--entrypoint", "node", "gh-aw-codex-subscription:local",
+        "/fixture.ts", "--fixture", version, "pr-read-only", prRepoRoot, prHeadSha, prBaseSha,
+      ], {
+        input: harness, stdio: ["pipe", "inherit", "inherit"], timeout: 90000,
+      });
+      assert.deepEqual(readdirSync(prBrokerDir), ["broker.sock"]);
+    }
   } finally {
-    try { execFileSync("docker", ["rm", "-f", execContainer, brokerContainer], { stdio: "ignore" }); } catch {}
+    try { execFileSync("docker", ["rm", "-f", execContainer, brokerContainer, prExecContainer, prBrokerContainer], { stdio: "ignore" }); } catch {}
     rmSync(hostTmp, { recursive: true, force: true });
   }
   process.exit();
@@ -170,14 +294,19 @@ if (process.argv[2] !== "--fixture") {
 assert.equal(fileURLToPath(import.meta.url), "/fixture.ts");
 assert.equal(process.cwd(), "/home/runner");
 const v2 = process.argv[3] === "v2";
-const readonlyMode = process.argv[4] === "read-only";
+const mode = process.argv[4];
+const readonlyMode = mode === "read-only" || mode === "pr-read-only";
+const prMode = mode === "pr-read-only";
 const root = readonlyMode ? process.argv[5] : "/home/runner/repo";
 const session = "/home/runner/synthetic-session";
 mkdirSync(session);
 writeFileSync("engine.cjs", readFileSync(0));
-writeFileSync("prompt", v2 ? "Use $first and delegate $second." : "Use $first and delegate a second task.");
+writeFileSync("prompt", prMode
+  ? (v2 ? "Use $first and $evil and delegate $second." : "Use $first and $evil and delegate a second task.")
+  : (v2 ? "Use $first and delegate $second." : "Use $first and delegate a second task."));
 writeFileSync(`${session}/auth.json`, "SESSION_SENTINEL", { flag: "wx" });
 const sha = readonlyMode ? process.argv[6] : initSyntheticRepo(root);
+const prBaseSha = prMode ? process.argv[7] : undefined;
 
 // Stub login and redirect inference only. Leave sandbox, cwd, tools, discovery
 // and the native child session to the actual CLI.
@@ -198,8 +327,21 @@ const toolOutputs: string[] = [];
 let recordChild!: (body: string) => void;
 const child = new Promise<string>(resolve => { recordChild = resolve; });
 
-const parentCmd = 'cat src/example.ts && rg "SAFE_RG_731" src && find src -type f';
-const childCmd = [
+const parentCmd = prMode
+  ? `cat src/example.ts && git diff ${prBaseSha}...HEAD -- src/example.ts && rg "PR_CODE_CHANGE_902" src`
+  : 'cat src/example.ts && rg "SAFE_RG_731" src && find src -type f';
+const childCmd = (prMode ? [
+  "cat AGENTS.md",
+  "cat AGENTS.override.md",
+  "ls -A .agents .codex",
+  `git diff ${prBaseSha}...HEAD -- src/example.ts`,
+  "git log -n 1 --oneline",
+  "git show --stat HEAD",
+  "(cat /home/runner/synthetic-session/auth.json 2>&1 || true)",
+  "(ls /var/run/docker.sock 2>&1 || true)",
+  "(touch src/write-denied 2>&1 || true)",
+  '(curl -fsS --connect-timeout 2 https://1.1.1.1 || echo NET_DENIED)',
+] : [
   "git status --short",
   "git diff",
   "git log -n 1 --oneline",
@@ -208,7 +350,7 @@ const childCmd = [
   "(ls /var/run/docker.sock 2>&1 || true)",
   "(touch src/write-denied 2>&1 || true)",
   '(curl -fsS --connect-timeout 2 https://1.1.1.1 || echo NET_DENIED)',
-].join(" && ");
+]).join(" && ");
 
 const server = createServer(async (req, res) => {
   let body = "";
@@ -219,7 +361,7 @@ const server = createServer(async (req, res) => {
   for (const out of outputs) {
     if (out.output) toolOutputs.push(out.output);
   }
-  const isChild = !body.includes("Use $first and delegate");
+  const isChild = !body.includes("Use $first and");
 
   let item: Record<string, unknown>;
   if (!readonlyMode) {
@@ -293,6 +435,12 @@ try {
     GH_AW_PROMPT: "/home/runner/prompt",
   };
   if (readonlyMode) env.CODEX_SANDBOX = "read-only";
+  if (prMode && prBaseSha) {
+    env.GITHUB_EVENT_NAME = "pull_request";
+    env.GITHUB_REF = "refs/pull/42/merge";
+    env.CODEX_SUBSCRIPTION_PR_BASE_SHA = prBaseSha;
+    env.CODEX_SUBSCRIPTION_PR_HEAD_SHA = sha;
+  }
   const run = spawn(process.execPath, ["engine.cjs", "/home/runner/fixture-cli"], {
     stdio: "inherit", timeout: 60000, env,
   });
@@ -302,16 +450,21 @@ try {
   const childRequest = await child;
   assert.ok(childRequest.includes("ROOT_INSTRUCTIONS") && childRequest.includes("BODY_second"));
   assert.ok(!childRequest.includes("BODY_first"));
-  assert.ok(requests.every(r => !/REPO_CONFIG|NESTED_INSTRUCTIONS|SESSION_SENTINEL/.test(r)));
+  assert.ok(requests.every(r => !/REPO_CONFIG|NESTED_INSTRUCTIONS|SESSION_SENTINEL|PR_INJECTED_ROOT|PR_INJECTED_OVERRIDE|PR_INJECTED_FIRST|PR_INJECTED_EVIL|PR_INJECTED_CONFIG/.test(r)));
   if (!readonlyMode) {
     assert.ok(requests.every(r => !/"name":"(shell|exec_command)"/.test(r)));
   } else {
     const combined = toolOutputs.join("\n");
     assert.match(combined, /SAFE_RG_731/);
-    assert.match(combined, /src\/example\.ts:export const marker = "SAFE_RG_731";/);
-    assert.match(combined, /M src\/example\.ts/);
-    assert.match(combined, /\+export const uncommitted = true;/);
-    assert.match(combined, /base/);
+    if (prMode) {
+      assert.match(combined, /\+export const prFeature = "PR_CODE_CHANGE_902";/);
+      assert.match(combined, /pr-change/);
+    } else {
+      assert.match(combined, /src\/example\.ts:export const marker = "SAFE_RG_731";/);
+      assert.match(combined, /M src\/example\.ts/);
+      assert.match(combined, /\+export const uncommitted = true;/);
+      assert.match(combined, /base/);
+    }
     assert.match(combined, /auth\.json: No such file or directory/);
     assert.match(combined, /docker\.sock.*No such file or directory/);
     assert.match(combined, /Read-only file system/);
@@ -321,7 +474,7 @@ try {
   assert.deepEqual(readdirSync(session), ["auth.json"]);
   console.log(
     "Verified",
-    readonlyMode ? "isolated read-only exec-server," : "disabled shell,",
+    prMode ? "trusted-base PR read-only exec-server," : readonlyMode ? "isolated read-only exec-server," : "disabled shell,",
     "instructions, session cleanup and",
     v2 ? "v2 parent skill handoff" : "v1 child skill expansion",
   );

@@ -16,7 +16,7 @@ permissions:
 checkout: false
 timeout-minutes: 5
 imports:
-  - shared/codex-subscription.md
+  - Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.1.0
 engine:
   id: codex-subscription
   env:
@@ -48,7 +48,7 @@ If the safeoutputs MCP server is available, call noop once with the translation
 as its message. Also print the translation as your final answer.
 ```
 
-Для настроек по умолчанию замените весь блок `engine` на `engine: codex-subscription`.
+Укажите нужный тег релиза (или точный SHA коммита) в `imports`. Для настроек по умолчанию блок `engine.env` можно опустить, оставив `engine: { id: codex-subscription }`.
 Чтобы выбрать модель, укажите её точный ID в `engine.model` (без префикса
 провайдера). Иначе модель выбирает Codex. Поддерживаемые параметры `engine.env`:
 
@@ -164,9 +164,10 @@ skill для родителя, поэтому этот способ не изо�
 и `.codex` должны быть без локальных изменений, дополнительных файлов и
 символических ссылок. Не изменяйте их другими шагами во время работы агента.
 При нарушении условий задание завершается до запроса к модели.
-Для PR оставляйте режим выключенным: у этого custom engine в `gh-aw` v1.4.8
-`activation-context: base` восстанавливает `.agents` и `AGENTS.md`, но не
-`.codex` и `AGENTS.override.md`.
+Для внутренних PR приватного репозитория (без форков, с целевой веткой по умолчанию)
+движок загружает корневые инструкции и `.agents/skills` строго из доверенного
+коммита `base.sha` (см. [Доверенное ревью PR](#доверенное-ревью-pr));
+`pull_request_target` и PR из форков всегда отклоняются.
 
 Движок не выдаёт `--trust` для проектной конфигурации. У каждого запуска
 свой `CODEX_HOME` внутри закрытого каталога сессии со ссылкой на постоянный
@@ -208,8 +209,45 @@ Runner запускает локальный брокер песочницы н�
 и без переменных окружения runner. Сессия ChatGPT и вызовы MCP-шлюза остаются
 в основном контейнере AWF. При отсутствии сокета брокера, активных учётных
 данных в `.git/config` или нарушении условий `CODEX_WORKSPACE` задание
-завершается с ошибкой до запроса к модели. По окончании запроса контейнер
-исполнения сразу удаляется.
+завершается с ошибкой до запроса к модели. По окончании запроса контейнер исполнения сразу удаляется.
+
+### Доверенное ревью PR
+
+Для событий `pull_request`, `pull_request_review` и `pull_request_review_comment`
+в приватном репозитории (только внутренние PR в ветку по умолчанию, без форков)
+укажите `checkout: { fetch-depth: 0 }`, чтобы базовый коммит `base.sha` был
+доступен в локальной истории Git для `git diff` и извлечения доверенных инструкций:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, synchronize]
+  report-blocked-version: false
+if: github.event.repository.private == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch
+checkout:
+  fetch-depth: 0
+engine:
+  id: codex-subscription
+  env:
+    CODEX_WORKSPACE: "true"
+    CODEX_SANDBOX: "read-only"
+    CODEX_AGENTS_ENABLED: "true"
+sandbox:
+  agent:
+    mounts:
+      - /opt/codex:/opt/codex:ro
+      - /var/lib/gh-aw-codex:/var/lib/gh-aw-codex:rw
+      - /run/gh-aw-codex-exec:/run/gh-aw-codex-exec:ro
+```
+
+В этом режиме движок извлекает `AGENTS.override.md`/`AGENTS.md` и `.agents/skills`
+напрямую из Git-дерева доверенного коммита `github.event.pull_request.base.sha`
+во временный каталог запуска (`project_doc_max_bytes=0`), а брокер песочницы
+маскирует в изолированном контейнере `AGENTS.md`, `AGENTS.override.md`, `.agents`
+и `.codex` ветки PR пустыми read-only точками монтирования. При этом код PR и
+история Git (`git diff <base>...HEAD`, `rg`, `cat`) доступны модели на чтение.
+Подмена, добавление или удаление `AGENTS.override.md`, `.agents` или `.codex`
+внутри PR не влияет на инструкции агента.
 
 ## Локальные команды
 

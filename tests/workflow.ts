@@ -6,30 +6,48 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse, stringify } from "yaml";
 
+const remoteImportPattern = /^Vangiks\/gh-aw-codex-subscription\/engine\/codex-subscription\.md@v\d+\.\d+\.\d+$/;
+
+function localizeEngineImport(markdown: string) {
+  const frontmatter = parse(markdown.split("---\n")[1]);
+  assert.ok(Array.isArray(frontmatter.imports));
+  const remoteImport = frontmatter.imports.find((item: unknown): item is string =>
+    typeof item === "string" && remoteImportPattern.test(item));
+  assert.ok(remoteImport, "Expected workflow example to import engine/codex-subscription.md pinned to @vX.Y.Z");
+  return markdown.replace(remoteImport, "shared/codex-subscription.md");
+}
+
 const cwd = mkdtempSync(join(tmpdir(), "gh-aw-example-"));
 try {
   execFileSync("git", ["init", "-q"], { cwd });
   const workflows = join(cwd, ".github/workflows");
   mkdirSync(join(workflows, "shared"), { recursive: true });
   copyFileSync("engine/codex-subscription.md", join(workflows, "shared/codex-subscription.md"));
-  copyFileSync("docs/workflows/repository-review.md", join(workflows, "repository-review.md"));
+  writeFileSync(join(workflows, "repository-review.md"),
+    localizeEngineImport(readFileSync("docs/workflows/repository-review.md", "utf8")));
   const docs = readFileSync("docs/configuration.md", "utf8");
-  const translation = /```markdown\n([\s\S]*?)```/.exec(docs);
-  assert.ok(translation);
-  writeFileSync(join(workflows, "translate.md"), translation[1]);
+  const translationMatch = /```markdown\n([\s\S]*?)```/.exec(docs);
+  assert.ok(translationMatch);
+  const translation = localizeEngineImport(translationMatch[1]);
+  writeFileSync(join(workflows, "translate.md"), translation);
   // Compile the optional settings together as a separate read-only consumer.
-  const github = parse(translation[1].split("---\n")[1]);
-  for (const [, block] of docs.matchAll(/```yaml\n((?:engine|tools):\n[\s\S]*?)```/g)) {
+  const github = parse(translation.split("---\n")[1]);
+  for (const [, block] of docs.matchAll(/```yaml\n((?:on|engine|tools):\n[\s\S]*?)```/g)) {
     const config = parse(block);
-    if (config.engine?.env?.CODEX_SANDBOX) {
-      const readonly = parse(translation[1].split("---\n")[1]);
+    if (config.on?.pull_request) {
+      const pr = parse(translation.split("---\n")[1]);
+      Object.assign(pr, config);
+      writeFileSync(join(workflows, "pr-review.md"),
+        `---\n${stringify(pr)}---\nReview the pull request diff with git diff and call noop.\n`);
+    } else if (config.engine?.env?.CODEX_SANDBOX) {
+      const readonly = parse(translation.split("---\n")[1]);
       delete readonly.checkout;
       readonly.engine = config.engine;
       readonly.sandbox = config.sandbox;
       writeFileSync(join(workflows, "readonly-sandbox.md"),
         `---\n${stringify(readonly)}---\nInspect files with rg and git diff, then call noop.\n`);
     } else if (config.engine?.env?.CODEX_WORKSPACE) {
-      const workspace = parse(translation[1].split("---\n")[1]);
+      const workspace = parse(translation.split("---\n")[1]);
       delete workspace.checkout;
       workspace.engine = config.engine;
       writeFileSync(join(workflows, "native-workspace.md"),
@@ -53,6 +71,15 @@ try {
   assert.equal(String(readonlyExec.env.CODEX_SANDBOX), "read-only");
   assert.equal(readonlyExec.env.CODEX_SUBSCRIPTION_EXEC, "/run/gh-aw-codex-exec");
   assert.match(readonlyExec.run, /--mount \/run\/gh-aw-codex-exec:\/run\/gh-aw-codex-exec:ro/);
+  const pr = parse(readFileSync(join(workflows, "pr-review.lock.yml"), "utf8")).jobs.agent;
+  const prCheckout = pr.steps.find((step: { uses?: string }) => step.uses?.startsWith("actions/checkout@"));
+  const prExec = pr.steps.find((step: { id: string }) => step.id === "agentic_execution");
+  assert.equal(prCheckout.with["fetch-depth"], 0);
+  assert.equal(String(prExec.env.CODEX_WORKSPACE), "true");
+  assert.equal(String(prExec.env.CODEX_SANDBOX), "read-only");
+  assert.match(prExec.env.CODEX_SUBSCRIPTION_PR_BASE_SHA, /pull_request\.base\.sha/);
+  assert.match(prExec.env.CODEX_SUBSCRIPTION_PR_HEAD_SHA, /pull_request\.head\.sha/);
+  assert.match(prExec.run, /--mount \/run\/gh-aw-codex-exec:\/run\/gh-aw-codex-exec:ro/);
   const read = parse(readFileSync(join(workflows, "github-read.lock.yml"), "utf8")).jobs.agent;
   const githubGateway = read.steps.find((step: { id: string }) => step.id === "start-mcp-gateway");
   const githubExec = read.steps.find((step: { id: string }) => step.id === "agentic_execution");

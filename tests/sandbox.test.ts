@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { validateSandboxRequest } from "../src/sandbox.ts";
+import { agentMaskMounts, validateSandboxRequest } from "../src/sandbox.ts";
 
 function setupWorkspaces(t: TestContext) {
   const base = mkdtempSync(join(tmpdir(), "sandbox-validate-"));
@@ -20,7 +20,7 @@ test("broker validation accepts only a clean Git checkout inside the allowed roo
   const { base, allowed, repo } = setupWorkspaces(t);
   assert.deepEqual(
     validateSandboxRequest(JSON.stringify({ workspace: repo, mode: "read-only" }), allowed),
-    { workspace: repo, mode: "read-only" },
+    { workspace: repo, mode: "read-only", maskAgentPaths: false },
   );
 
   // Outside allowed root or the root itself
@@ -55,4 +55,36 @@ test("broker validation accepts only a clean Git checkout inside the allowed roo
     () => validateSandboxRequest(JSON.stringify({ workspace: repo, mode: "read-only" }), allowed),
     /credentials/,
   );
+});
+
+test("maskAgentPaths rejects symlinks and builds read-only empty masks for existing agent paths", t => {
+  const { allowed, repo } = setupWorkspaces(t);
+  writeFileSync(join(repo, "AGENTS.md"), "pr-agents");
+  writeFileSync(join(repo, "AGENTS.override.md"), "pr-override");
+  mkdirSync(join(repo, ".agents/skills/evil"), { recursive: true });
+  writeFileSync(join(repo, ".agents/skills/evil/SKILL.md"), "evil");
+
+  assert.deepEqual(
+    validateSandboxRequest(JSON.stringify({ workspace: repo, mode: "read-only", maskAgentPaths: true }), allowed),
+    { workspace: repo, mode: "read-only", maskAgentPaths: true },
+  );
+  assert.throws(() => validateSandboxRequest(
+    JSON.stringify({ workspace: repo, mode: "read-only", maskAgentPaths: "yes" }), allowed,
+  ));
+
+  const maskDir = mkdtempSync(join(tmpdir(), "sandbox-mask-"));
+  t.after(() => rmSync(maskDir, { recursive: true, force: true }));
+  const mounts = agentMaskMounts(repo, maskDir);
+  assert.equal(mounts.length, 6);
+  assert.ok(mounts.includes(`${join(maskDir, "empty-file")}:${join(repo, "AGENTS.md")}:ro`));
+  assert.ok(mounts.includes(`${join(maskDir, "empty-file")}:${join(repo, "AGENTS.override.md")}:ro`));
+  assert.ok(mounts.includes(`${join(maskDir, "empty-dir")}:${join(repo, ".agents")}:ro`));
+  assert.ok(!mounts.some(arg => arg.includes(".codex")));
+
+  symlinkSync("/etc/passwd", join(repo, ".codex"));
+  assert.throws(
+    () => validateSandboxRequest(JSON.stringify({ workspace: repo, mode: "read-only", maskAgentPaths: true }), allowed),
+    /symlinked/,
+  );
+  assert.throws(() => agentMaskMounts(repo, maskDir), /symlinked/);
 });
