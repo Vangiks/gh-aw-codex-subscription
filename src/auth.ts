@@ -31,9 +31,11 @@ switch (process.argv[2]) {
     checkLogin(sessionHome, process.cwd());
     console.log("Logged in using ChatGPT");
     break;
-  case "preview":
-    console.log(execute(JSON.parse(readFileSync(0, "utf8")), sessionHome));
+  case "preview": {
+    const task = JSON.parse(readFileSync(0, "utf8"));
+    console.log(await execute({ ...task, sandbox: undefined }, sessionHome));
     break;
+  }
   default:
     throw new Error("Expected login, login-browser, status or preview");
 }

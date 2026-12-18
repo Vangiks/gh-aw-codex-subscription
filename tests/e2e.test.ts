@@ -18,7 +18,7 @@ test("sync is restricted to the bound private test project owned by the active u
 });
 
 test("bulk runs never publish issues and unrecognized scenarios never dispatch", () => {
-  assert.deepEqual(scenarios("--all"), ["session", "workspace", "github-mcp", "delegation"]);
+  assert.deepEqual(scenarios("--all"), ["session", "workspace", "sandbox", "github-mcp", "delegation"]);
   assert.deepEqual(scenarios("issue"), ["issue"]);
   for (const scenario of ["", "all", "constructor", "../issue", "workspace.lock.yml"]) {
     assert.throws(() => scenarios(scenario));
@@ -42,6 +42,9 @@ test("a passing workflow must have one matching output and one gateway call", ()
   verify("issue", issue, call("safeoutputs", "create_issue"), 123);
   assert.throws(() => verify("issue", issue, call("safeoutputs", "create_issue"), 456));
   assert.throws(() => verify("session", issue, noop, 123));
+  const sandboxOut = JSON.stringify({ type: "noop", message: "cedar-8417:maple-5741:harbor-2638" }) + "\n";
+  verify("sandbox", sandboxOut, noop, 123);
+  assert.throws(() => verify("sandbox", sandboxOut, call("github", "get_file_contents", "tests/delegation-fixture.txt") + noop, 123));
 });
 
 test("GitHub MCP checks count fixture reads, not directory listings", () => {

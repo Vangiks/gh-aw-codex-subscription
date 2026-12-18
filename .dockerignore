@@ -3,4 +3,5 @@
 !src/runner.ts
 !src/auth.ts
 !src/engine.ts
+!src/sandbox.ts
 !.build/cache.json

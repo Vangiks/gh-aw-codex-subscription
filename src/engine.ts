@@ -1,10 +1,12 @@
 // Embedded in the shared Markdown as CommonJS. Only Node built-ins are available.
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 
 export const sessionHome = "/var/lib/gh-aw-codex";
+export const execBrokerDir = "/run/gh-aw-codex-exec";
 export const fileAuth = ["-c", 'cli_auth_credentials_store="file"'];
 
 export interface Task {
@@ -14,6 +16,7 @@ export interface Task {
   verbosity?: string;
   agentsEnabled?: boolean;
   agentConcurrency?: number;
+  sandbox?: "read-only";
 }
 
 function positiveInteger(value: string | undefined, name: string) {
@@ -31,6 +34,10 @@ export function taskFromWorkflow(prompt: string, vars: NodeJS.ProcessEnv): Task 
   if (enabled !== undefined && enabled !== "true" && enabled !== "false") {
     throw new Error("CODEX_AGENTS_ENABLED must be true or false");
   }
+  const sandbox = vars.CODEX_SANDBOX;
+  if (sandbox !== undefined && sandbox !== "" && sandbox !== "disabled" && sandbox !== "read-only") {
+    throw new Error("CODEX_SANDBOX must be read-only or disabled");
+  }
   return {
     prompt,
     model: vars.CODEX_SUBSCRIPTION_MODEL,
@@ -38,6 +45,7 @@ export function taskFromWorkflow(prompt: string, vars: NodeJS.ProcessEnv): Task 
     verbosity: vars.CODEX_VERBOSITY,
     agentsEnabled: enabled === undefined ? undefined : enabled === "true",
     agentConcurrency: positiveInteger(vars.CODEX_AGENT_CONCURRENCY, "CODEX_AGENT_CONCURRENCY"),
+    sandbox: sandbox === "read-only" ? "read-only" : undefined,
   };
 }
 
@@ -171,18 +179,168 @@ function linkProjectInstructions(workspace: string, temp: string, taskHome: stri
   symlinkSync(join(workspace, ".agents/skills"), join(temp, ".agents/skills"));
 }
 
-export function execute(task: Task, home: string, gatewayPath?: string, command = "codex", workspace?: string): string {
+function shellEnvConfig(workspace: string) {
+  const entries = Object.entries({
+    PATH: "/usr/local/bin:/usr/bin:/bin",
+    HOME: "/tmp",
+    GIT_OPTIONAL_LOCKS: "0",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    GIT_CONFIG_COUNT: "3",
+    GIT_CONFIG_KEY_0: "safe.directory",
+    GIT_CONFIG_VALUE_0: workspace,
+    GIT_CONFIG_KEY_1: "core.fsmonitor",
+    GIT_CONFIG_VALUE_1: "false",
+    GIT_CONFIG_KEY_2: "core.hooksPath",
+    GIT_CONFIG_VALUE_2: "/dev/null",
+  }).map(([key, value]) => `${key}=${JSON.stringify(value)}`);
+  return `shell_environment_policy.set={${entries.join(",")}}`;
+}
+
+async function openExecBridge(execDir: string, workspace: string, mode: "read-only") {
+  const brokerSocket = join(execDir, "broker.sock");
+  if (!execDir.startsWith("/") || !lstatSync(brokerSocket, { throwIfNoEntry: false })?.isSocket()) {
+    throw new Error(`Missing sandbox broker socket at ${brokerSocket}. Mount ${execDir}:${execDir}:ro in sandbox.agent.mounts.`);
+  }
+  const control = connect(brokerSocket);
+  const sessionName = await new Promise<string>((resolve, reject) => {
+    let buffer = "";
+    const timer = setTimeout(() => {
+      control.destroy();
+      reject(new Error("Timed out connecting to sandbox broker"));
+    }, 15000);
+    const fail = (error: Error) => {
+      clearTimeout(timer);
+      control.destroy();
+      reject(error);
+    };
+    control.once("error", err => fail(new Error(`Sandbox broker connection failed: ${err.message}`)));
+    control.once("close", () => fail(new Error("Sandbox broker closed before provisioning")));
+    control.once("connect", () => {
+      control.write(JSON.stringify({ workspace, mode }) + "\n");
+    });
+    control.on("data", chunk => {
+      buffer += chunk.toString("utf8");
+      const newline = buffer.indexOf("\n");
+      if (newline === -1) return;
+      clearTimeout(timer);
+      control.removeAllListeners("data");
+      control.removeAllListeners("close");
+      control.removeAllListeners("error");
+      try {
+        const reply = JSON.parse(buffer.slice(0, newline));
+        if (!reply?.ok || typeof reply.socket !== "string" || !/^s-[a-f0-9]{32}\.sock$/.test(reply.socket)) {
+          return fail(new Error(reply?.error || "Sandbox broker rejected the request"));
+        }
+        resolve(reply.socket);
+      } catch {
+        fail(new Error("Invalid response from sandbox broker"));
+      }
+    });
+  });
+
+  const sessionSocket = join(execDir, sessionName);
+  const sockets = new Set<ReturnType<typeof connect>>();
+  const bridge = createServer(client => {
+    const upstream = connect(sessionSocket);
+    sockets.add(client);
+    sockets.add(upstream);
+    const drop = () => {
+      sockets.delete(client);
+      sockets.delete(upstream);
+      client.destroy();
+      upstream.destroy();
+    };
+    client.pipe(upstream);
+    upstream.pipe(client);
+    client.on("error", drop);
+    upstream.on("error", drop);
+    client.on("close", drop);
+    upstream.on("close", drop);
+  });
+  control.on("error", () => bridge.close());
+  control.on("close", () => bridge.close());
+
+  const port = await new Promise<number>((resolve, reject) => {
+    bridge.once("error", reject);
+    bridge.listen(0, "127.0.0.1", () => {
+      const address = bridge.address();
+      if (!address || typeof address === "string") return reject(new Error("Cannot bind local exec bridge"));
+      resolve(address.port);
+    });
+  });
+
+  return {
+    url: `ws://127.0.0.1:${port}`,
+    close: async () => {
+      for (const sock of sockets) sock.destroy();
+      await new Promise<void>(resolve => bridge.close(() => resolve()));
+      control.destroy();
+    },
+  };
+}
+
+function runCodexProcess(command: string, args: string[], options: {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  input: string;
+  timeoutMs: number;
+}) {
+  return new Promise<string>((resolve, reject) => {
+    const child = spawn(command, args, {
+      cwd: options.cwd, env: options.env, stdio: ["pipe", "pipe", "ignore"],
+    });
+    let stdout = "";
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGTERM");
+      setTimeout(() => child.kill("SIGKILL"), 2000).unref();
+    }, options.timeoutMs);
+
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", chunk => { stdout += chunk; });
+    child.stdin.on("error", () => {});
+    child.stdin.end(options.input);
+    child.on("error", error => {
+      clearTimeout(timer);
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error("Codex timed out"));
+      if (code !== 0) return reject(new Error(`Codex failed: ${signal || code}`));
+      resolve(stdout);
+    });
+  });
+}
+
+export async function execute(
+  task: Task,
+  home: string,
+  gatewayPath?: string,
+  command = "codex",
+  workspace?: string,
+  execDir = execBrokerDir,
+): Promise<string> {
+  if (task.sandbox && !workspace) {
+    throw new Error("CODEX_SANDBOX=read-only requires CODEX_WORKSPACE=true");
+  }
   const env = codexEnv(home);
   const filesystem = `permissions.gateway.filesystem={":minimal"="read",":workspace_roots"="read",${JSON.stringify(home)}="deny"}`;
   const args = [
     ...fileAuth, "exec", "--ephemeral", "--skip-git-repo-check", "--ignore-user-config", "--ignore-rules",
-    "--disable", "shell_tool", "--disable", "shell_snapshot", "--disable", "view_image", "--disable", "hooks",
+    "--disable", "shell_snapshot", "--disable", "view_image", "--disable", "hooks",
     "--disable", "plugins", "--disable", "apps", "--disable", "skill_mcp_dependency_install",
     "-c", 'approval_policy="never"', "-c", 'web_search="disabled"',
     "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
-    "-c", 'default_permissions="gateway"', "-c", filesystem,
     "-c", 'shell_environment_policy.inherit="none"',
   ];
+  if (task.sandbox === "read-only" && workspace) {
+    args.push("-s", "danger-full-access", "-C", workspace, "-c", shellEnvConfig(workspace));
+  } else {
+    args.push("--disable", "shell_tool", "-c", 'default_permissions="gateway"', "-c", filesystem);
+  }
   if (task.model) {
     if (typeof task.model !== "string" || !/^\w[\w.-]*$/.test(task.model)) throw new Error("Expected a native Codex model ID");
     args.push("--model", task.model);
@@ -200,14 +358,19 @@ export function execute(task: Task, home: string, gatewayPath?: string, command 
   if (task.agentsEnabled !== undefined) args.push("-c", `agents.enabled=${task.agentsEnabled}`);
   if (task.agentConcurrency) args.push("-c", `agents.max_concurrent_threads_per_session=${task.agentConcurrency}`);
   if (gatewayPath) args.push("-c", mcpConfig(gatewayPath, env));
+  else env.NO_PROXY = env.no_proxy = "127.0.0.1,localhost";
 
   const temp = mkdtempSync(join(tmpdir(), "codex-subscription-"));
   let taskHome: string | undefined;
+  let bridge: Awaited<ReturnType<typeof openExecBridge>> | undefined;
   try {
     checkLogin(home, temp, command);
     if (workspace) {
       taskHome = mkdtempSync(join(home, "task-"));
-      if (!supportsProjectDiscovery(command, filesystem, temp, taskHome)) {
+      if (task.sandbox === "read-only") {
+        bridge = await openExecBridge(execDir, workspace, task.sandbox);
+        env.CODEX_EXEC_SERVER_URL = bridge.url;
+      } else if (!supportsProjectDiscovery(command, filesystem, temp, taskHome)) {
         args.push("-c", "project_doc_max_bytes=0");
         linkProjectInstructions(workspace, temp, taskHome);
       }
@@ -220,27 +383,26 @@ export function execute(task: Task, home: string, gatewayPath?: string, command 
     }
     const minutes = Number(process.env.GH_AW_TIMEOUT_MINUTES || 5);
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 360) throw new Error("Invalid workflow timeout");
-    const result = spawnSync(command, [...args, "-"], {
-      cwd: workspace ?? temp, env, input: task.prompt, encoding: "utf8", timeout: minutes * 60000,
-      stdio: ["pipe", "pipe", "ignore"],
+    const stdout = await runCodexProcess(command, [...args, "-"], {
+      cwd: workspace ?? temp, env, input: task.prompt, timeoutMs: minutes * 60000,
     });
-    if (result.error) throw result.error;
-    if (result.status !== 0) throw new Error(`Codex failed: ${result.signal || result.status}`);
-    const answer = result.stdout.trim();
+    const answer = stdout.trim();
     if (!answer) throw new Error("Codex returned an empty response");
     return answer;
   } finally {
+    await bridge?.close();
     if (taskHome) rmSync(taskHome, { recursive: true, force: true });
     rmSync(temp, { recursive: true, force: true });
   }
 }
 
-export function runWorkflow() {
-  const { GH_AW_PROMPT, GH_AW_MCP_CONFIG, GH_AW_SAFE_OUTPUTS, CODEX_SUBSCRIPTION_HOME } = process.env;
+export async function runWorkflow() {
+  const { GH_AW_PROMPT, GH_AW_MCP_CONFIG, GH_AW_SAFE_OUTPUTS, CODEX_SUBSCRIPTION_HOME, CODEX_SUBSCRIPTION_EXEC } = process.env;
   if (!GH_AW_PROMPT || !CODEX_SUBSCRIPTION_HOME) throw new Error("Missing gh-aw prompt or Codex home");
   if (GH_AW_SAFE_OUTPUTS && !GH_AW_MCP_CONFIG) throw new Error("Missing Safe Outputs gateway");
   const task = taskFromWorkflow(readFileSync(GH_AW_PROMPT, "utf8"), process.env);
   const workspace = workflowWorkspace(process.env, CODEX_SUBSCRIPTION_HOME);
-  const answer = execute(task, CODEX_SUBSCRIPTION_HOME, GH_AW_MCP_CONFIG, process.argv[2], workspace);
+  const answer = await execute(task, CODEX_SUBSCRIPTION_HOME, GH_AW_MCP_CONFIG, process.argv[2], workspace,
+    CODEX_SUBSCRIPTION_EXEC || execBrokerDir);
   for (const line of answer.split(/[\r\n]+/)) console.log("Codex: " + line);
 }

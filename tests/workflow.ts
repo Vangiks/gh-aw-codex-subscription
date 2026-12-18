@@ -21,7 +21,14 @@ try {
   const github = parse(translation[1].split("---\n")[1]);
   for (const [, block] of docs.matchAll(/```yaml\n((?:engine|tools):\n[\s\S]*?)```/g)) {
     const config = parse(block);
-    if (config.engine?.env?.CODEX_WORKSPACE) {
+    if (config.engine?.env?.CODEX_SANDBOX) {
+      const readonly = parse(translation[1].split("---\n")[1]);
+      delete readonly.checkout;
+      readonly.engine = config.engine;
+      readonly.sandbox = config.sandbox;
+      writeFileSync(join(workflows, "readonly-sandbox.md"),
+        `---\n${stringify(readonly)}---\nInspect files with rg and git diff, then call noop.\n`);
+    } else if (config.engine?.env?.CODEX_WORKSPACE) {
       const workspace = parse(translation[1].split("---\n")[1]);
       delete workspace.checkout;
       workspace.engine = config.engine;
@@ -40,6 +47,12 @@ try {
   assert.equal(String(nativeExec.env.CODEX_WORKSPACE), "true");
   assert.equal(nativeExec.env.GITHUB_WORKSPACE, "${{ github.workspace }}");
   assert.match(nativeExec.env.CODEX_SUBSCRIPTION_BRANCH, /repository\.private == true && github\.event\.repository\.default_branch/);
+  const readonly = parse(readFileSync(join(workflows, "readonly-sandbox.lock.yml"), "utf8")).jobs.agent;
+  const readonlyExec = readonly.steps.find((step: { id: string }) => step.id === "agentic_execution");
+  assert.equal(String(readonlyExec.env.CODEX_WORKSPACE), "true");
+  assert.equal(String(readonlyExec.env.CODEX_SANDBOX), "read-only");
+  assert.equal(readonlyExec.env.CODEX_SUBSCRIPTION_EXEC, "/run/gh-aw-codex-exec");
+  assert.match(readonlyExec.run, /--mount \/run\/gh-aw-codex-exec:\/run\/gh-aw-codex-exec:ro/);
   const read = parse(readFileSync(join(workflows, "github-read.lock.yml"), "utf8")).jobs.agent;
   const githubGateway = read.steps.find((step: { id: string }) => step.id === "start-mcp-gateway");
   const githubExec = read.steps.find((step: { id: string }) => step.id === "agentic_execution");

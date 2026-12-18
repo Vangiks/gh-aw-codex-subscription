@@ -14,6 +14,7 @@ const actions = ".github/aw/actions-lock.json";
 const expected = {
   session: "CODEX_SUBSCRIPTION_OK",
   workspace: "cedar-8417:cobalt-3926:birch-6503",
+  sandbox: "cedar-8417:maple-5741:harbor-2638",
   "github-mcp": "maple-5741",
   delegation: "maple-5741:harbor-2638",
   issue: "Codex subscription via gh-aw Safe Outputs",
@@ -130,7 +131,7 @@ function sync(state: ReturnType<typeof snapshot>) {
 }
 
 export function scenarios(arg: string): Scenario[] {
-  if (arg === "--all") return ["session", "workspace", "github-mcp", "delegation"];
+  if (arg === "--all") return ["session", "workspace", "sandbox", "github-mcp", "delegation"];
   if (!Object.hasOwn(expected, arg)) throw new Error(`Expected ${Object.keys(expected).join(", ")} or --all`);
   return [arg as Scenario];
 }
@@ -151,6 +152,9 @@ export function verify(scenario: Scenario, outputs: string, rpc: string, runId: 
   const calls = jsonLines(rpc).filter(event => event.method === "tools/call");
   const writes = calls.filter(event => event.server_id === "safeoutputs");
   if (writes.length !== 1 || writes[0].payload.params.name !== kind) throw new Error(`Missing or duplicate ${kind} call`);
+  if (scenario === "sandbox" && calls.length !== 1) {
+    throw new Error("Expected local read-only sandbox execution without MCP reader calls");
+  }
   const required = scenario === "delegation" ? 2 : scenario === "github-mcp" ? 1 : 0;
   const reads = calls.filter(event => event.server_id === "github" && event.payload.params.name === "get_file_contents" &&
     event.payload.params.arguments.path === "tests/delegation-fixture.txt");

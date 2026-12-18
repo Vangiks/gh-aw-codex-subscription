@@ -3,7 +3,7 @@ FROM ghcr.io/actions/actions-runner:2.339.1@sha256:f27b6b17cac3d21c17d5c04f785d5
 
 USER root
 RUN apt-get update && apt-get install -y --no-install-recommends \
-      iptables iproute2 procps zstd gh \
+      iptables iproute2 procps ripgrep zstd gh \
     && rm -rf /var/lib/apt/lists/* \
     && install -d -m 700 -o runner -g runner /var/lib/gh-aw-codex
 
@@ -18,6 +18,7 @@ RUN for attempt in 1 2 3 4 5; do \
     && mkdir /opt/codex \
     && tar -xzf /tmp/codex.tar.gz --no-same-owner -C /opt/codex \
     && test -x /opt/codex/bin/codex-code-mode-host \
+    && test -x /opt/codex/bin/codex-exec-server \
     && ln -s /opt/codex/bin/codex /usr/local/bin/codex \
     && rm /tmp/codex.tar.gz
 
@@ -28,7 +29,7 @@ ENV PATH="/home/runner/externals/node24/bin:${PATH}"
 COPY .build/cache.json /opt/cache.json
 COPY src/runner.ts /opt/subscription/src/
 RUN node /opt/subscription/src/runner.ts
-COPY src/auth.ts src/engine.ts /opt/subscription/src/
+COPY src/auth.ts src/engine.ts src/sandbox.ts /opt/subscription/src/
 COPY --chmod=755 entrypoint.sh /usr/local/bin/subscription-runner
 USER runner
 WORKDIR /home/runner

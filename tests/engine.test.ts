@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
@@ -55,18 +56,33 @@ function fixture(t: TestContext) {
     assert.notEqual(process.cwd(), home);
     assert.ok(args.includes('forced_login_method="chatgpt"'));
     assert.ok(args.includes("--ignore-user-config"));
-    for (const feature of ["shell_tool", "shell_snapshot", "view_image", "plugins", "hooks"])
+    for (const feature of ["shell_snapshot", "view_image", "plugins", "hooks"])
       assert.equal(args[args.indexOf(feature)-1], "--disable");
+    if (!process.env.CODEX_EXEC_SERVER_URL) {
+      assert.equal(args[args.indexOf("shell_tool")-1], "--disable");
+    }
     const task = process.env.CODEX_HOME;
     const link = path => fs.existsSync(path) ? fs.realpathSync(path) : undefined;
-    fs.writeFileSync(home + "/invoked", JSON.stringify({
-      cwd:process.cwd(), task, login:link(task + "/auth.json"), doc:link(task + "/AGENTS.md"),
-      skills:link(process.env.HOME + "/.agents/skills"),
-      prompt:fs.readFileSync(0,"utf8"), args, header:process.env.CODEX_GATEWAY_HEADER_0,
-      bypass:process.env.NO_PROXY
-    }));
-    console.log(fs.readFileSync(home + "/reply","utf8"));
-    process.exitCode = Number(fs.existsSync(home + "/fail"));
+    const done = execEcho => {
+      fs.writeFileSync(home + "/invoked", JSON.stringify({
+        cwd:process.cwd(), task, login:link(task + "/auth.json"), doc:link(task + "/AGENTS.md"),
+        skills:link(process.env.HOME + "/.agents/skills"),
+        prompt:fs.readFileSync(0,"utf8"), args, header:process.env.CODEX_GATEWAY_HEADER_0,
+        bypass:process.env.NO_PROXY, execUrl:process.env.CODEX_EXEC_SERVER_URL, execEcho
+      }));
+      console.log(fs.readFileSync(home + "/reply","utf8"));
+      process.exitCode = Number(fs.existsSync(home + "/fail"));
+    };
+    if (process.env.CODEX_EXEC_SERVER_URL) {
+      const net = require("node:net");
+      const url = new URL(process.env.CODEX_EXEC_SERVER_URL);
+      const sock = net.connect(Number(url.port), url.hostname, () => sock.write("PING_EXEC"));
+      let buf = "";
+      sock.on("data", d => { buf += d.toString("utf8"); });
+      sock.on("end", () => done(buf));
+    } else {
+      done(undefined);
+    }
   `);
   write("login", "Logged in using ChatGPT");
   write("reply", "Arbitrary text, not an issue.");
@@ -210,6 +226,7 @@ test("invalid settings or a missing or misdirected gateway fail before inference
   for (const vars of [
     { CODEX_SUBSCRIPTION_MODEL: "--oss" }, { CODEX_REASONING_EFFORT: 'high" --remote' },
     { CODEX_AGENTS_ENABLED: "yes" }, { CODEX_AGENT_CONCURRENCY: "1.5" },
+    { CODEX_SANDBOX: "danger-full-access" }, { CODEX_SANDBOX: "read-only" },
     { GH_AW_MCP_CONFIG: config, GH_AW_TOOL_TIMEOUT: "0" },
     { GH_AW_MCP_CONFIG: config, GH_AW_STARTUP_TIMEOUT: "1,command='foo'" },
     { GH_AW_SAFE_OUTPUTS: "required" }, { GH_AW_MCP_CONFIG: join(dir, "external.json") },
@@ -229,6 +246,71 @@ test("API login, empty replies and nonzero exits never count as success", t => {
   assert.match(run().stderr, /empty response/);
   write("fail", "1");
   assert.match(run().stderr, /Codex failed/);
+});
+
+test("read-only sandbox bridges CODEX_EXEC_SERVER_URL through the broker and fails closed if missing", async t => {
+  const { dir, root, env, run, invoked } = workspaceFixture(t);
+  const execDir = join(dir, "exec-broker");
+  mkdirSync(execDir);
+
+  // Missing broker socket fails closed before invoking Codex
+  const missing = run({ ...env, CODEX_SANDBOX: "read-only", CODEX_SUBSCRIPTION_EXEC: execDir });
+  assert.equal(missing.status, 1);
+  assert.match(missing.stderr, /Missing sandbox broker socket/);
+  assert.ok(!existsSync(join(dir, "invoked")));
+
+  // Mock broker + session socket inside a child process so spawnSync can drive it
+  const sessionName = `s-${"a".repeat(32)}.sock`;
+  const sessionServer = createServer(conn => {
+    conn.on("data", data => conn.end(`ECHO:${data.toString("utf8")}`));
+  });
+  await new Promise<void>(r => sessionServer.listen(join(execDir, sessionName), r));
+  t.after(() => sessionServer.close());
+
+  let observedRequest = "";
+  let controlClosed = false;
+  const brokerServer = createServer(control => {
+    control.on("data", chunk => {
+      observedRequest += chunk.toString("utf8");
+      if (observedRequest.includes("\n")) {
+        const parsed = JSON.parse(observedRequest.trim());
+        if (parsed.mode === "read-only" && parsed.workspace === root) {
+          control.write(JSON.stringify({ ok: true, socket: sessionName }) + "\n");
+        } else {
+          control.end(JSON.stringify({ ok: false, error: "denied" }) + "\n");
+        }
+      }
+    });
+    control.on("close", () => { controlClosed = true; });
+  });
+  await new Promise<void>(r => brokerServer.listen(join(execDir, "broker.sock"), r));
+  t.after(() => brokerServer.close());
+
+  const child = new Promise<{ status: number | null; stderr: string; stdout: string }>((resolve, reject) => {
+    const proc = spawn(process.execPath, [join(dir, "engine.cjs")], {
+      env: {
+        HOME: dir, TMPDIR: dir, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir,
+        GH_AW_PROMPT: join(dir, "prompt"), CODEX_SUBSCRIPTION_HOME: dir,
+        ...env, CODEX_SANDBOX: "read-only", CODEX_SUBSCRIPTION_EXEC: execDir,
+      },
+    });
+    let stdout = "", stderr = "";
+    proc.stdout.on("data", (d: Buffer) => { stdout += d.toString("utf8"); });
+    proc.stderr.on("data", (d: Buffer) => { stderr += d.toString("utf8"); });
+    proc.on("error", reject);
+    proc.on("close", (status: number | null) => resolve({ status, stderr, stdout }));
+  });
+  const res = await child;
+  assert.equal(res.status, 0, res.stderr);
+  const call = invoked();
+  assert.match(call.execUrl, /^ws:\/\/127\.0\.0\.1:\d+$/);
+  assert.equal(call.execEcho, "ECHO:PING_EXEC");
+  assert.ok(!call.args.includes("shell_tool"));
+  assert.equal(call.args[call.args.indexOf("-s") + 1], "danger-full-access");
+  assert.equal(call.args[call.args.indexOf("-C") + 1], root);
+  assert.ok(call.args.some((a: string) => a.includes("GIT_OPTIONAL_LOCKS")));
+  assert.match(call.bypass, /127\.0\.0\.1/);
+  assert.equal(controlClosed, true);
 });
 
 test("local preview reads a standalone workflow without checkout, file list or output schema", t => {
