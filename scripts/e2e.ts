@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parse } from "yaml";
-import { renderEngine } from "./cli.ts";
-import { start } from "./runner.ts";
+import { renderEngine } from "../src/cli.ts";
+import { start } from "../src/runner.ts";
 
 const configPath = ".build/e2e.json";
 const workflows = ".github/workflows";
