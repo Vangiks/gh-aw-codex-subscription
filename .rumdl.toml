@@ -1,3 +1,10 @@
 [global]
-exclude = [".build/**", ".codex/**", "docs/workflows/**", "engine/**", "**/node_modules/**"]
+exclude = [
+  ".build/**",
+  ".codex/**",
+  "CHANGELOG.md",
+  "docs/workflows/**",
+  "engine/**",
+  "**/node_modules/**",
+]
 disable = ["MD013"]

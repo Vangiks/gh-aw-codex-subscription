@@ -34,18 +34,29 @@ pnpm run doctor
 
 ## 2. Подключить приватный проект
 
-В доверенном проекте нужен только общий движок. Второй файл — необязательный пример:
+Ручное копирование файлов движка в целевой репозиторий не требуется. Создайте
+[свой workflow](configuration.md) в `.github/workflows/` (или возьмите за основу
+[пример ревью](workflows/repository-review.md)) и подключите движок через `imports`
+с привязкой к тегу релиза или точному SHA коммита:
 
-| Из этого репозитория | В целевом проекте |
-|---|---|
-| `engine/codex-subscription.md` | `.github/workflows/shared/codex-subscription.md` |
-| `docs/workflows/repository-review.md` | `.github/workflows/repository-review.md` |
+```yaml
+imports:
+  - Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.1.0 # x-release-please-version
+engine:
+  id: codex-subscription
+```
 
-Создайте [свой workflow](configuration.md) в `.github/workflows/` или
-адаптируйте пример. В целевом проекте выполните `gh aw compile --strict`,
-проверьте и опубликуйте оба Markdown, соответствующий `.lock.yml` и
-`.github/aw/actions-lock.json` в основной ветке. При обновлении движка
-повторите копирование и компиляцию: скрипты встраиваются в `.lock.yml`.
+В целевом проекте выполните `gh aw compile --strict`. Компилятор сам скачает
+определение движка, зафиксирует SHA коммита релиза в `.github/aw/imports/` и
+встроит скрипты в `.lock.yml`. Проверьте и опубликуйте в основной ветке Markdown
+workflow, `.lock.yml`, `.github/aw/imports/` и `.github/aw/actions-lock.json`.
+
+При выходе нового релиза обновите тег в `imports:`, повторно выполните
+`gh aw compile --strict` в целевом проекте и пересоберите образ на VM из того же
+тега (`git fetch --tags && git checkout vX.Y.Z && pnpm install --frozen-lockfile && pnpm run setup`).
+Для локальной проверки ещё не выпущенной ревизии (или автономного vendoring)
+можно скопировать `engine/codex-subscription.md` в
+`.github/workflows/shared/codex-subscription.md` и указать `imports: [shared/codex-subscription.md]`.
 
 Если при холодном старте скачивание AWF не укладывается в тайм-аут, из каталога
 движка выполните `pnpm run setup --cache /path/to/your-workflow.lock.yml`.

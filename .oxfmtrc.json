@@ -5,5 +5,12 @@
   "arrowParens": "avoid",
   "printWidth": 100,
   "semi": true,
-  "ignorePatterns": ["**/*.md", "**/node_modules/**", ".build/**", ".codex/**", "pnpm-lock.yaml"]
+  "ignorePatterns": [
+    "**/*.md",
+    "**/node_modules/**",
+    ".build/**",
+    ".codex/**",
+    ".release-please-manifest.json",
+    "pnpm-lock.yaml"
+  ]
 }

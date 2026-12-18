@@ -27,10 +27,10 @@
   исполнения. `scripts/e2e.ts` — проверка локальной сборки в отдельном приватном
   репозитории.
 - В основном проекте в `.github/workflows/` оставляй только пайплайны проверки
-  движка (`lint.yml`, `build.yml`, `tests.yml`, `validation.yml`, `security.yml`,
-  `nightly.yml`). Тестовые skills, контрольные данные и живые workflow находятся
-  в отдельном проекте `Vangiks/gh-aw-codex-subscription-e2e`. Не подменяй ими
-  этот `AGENTS.md`.
+  и выпуска движка (`lint.yml`, `build.yml`, `tests.yml`, `validation.yml`,
+  `security.yml`, `nightly.yml`, `release.yml`). Тестовые skills, контрольные
+  данные и живые workflow находятся в отдельном проекте
+  `Vangiks/gh-aw-codex-subscription-e2e`. Не подменяй ими этот `AGENTS.md`.
 
 ## Первый запуск
 
