@@ -1,13 +1,16 @@
 // Embedded in the shared Markdown as CommonJS. Only Node built-ins are available.
 import { spawn, spawnSync } from "node:child_process";
-import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { connect, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join, sep } from "node:path";
+import { dirname, join, sep } from "node:path";
 
 export const sessionHome = "/var/lib/gh-aw-codex";
 export const execBrokerDir = "/run/gh-aw-codex-exec";
 export const fileAuth = ["-c", 'cli_auth_credentials_store="file"'];
+
+const agentPaths = ["AGENTS.md", "AGENTS.override.md", ".agents", ".codex"] as const;
+const shaPattern = /^[a-f0-9]{40}$/;
 
 export interface Task {
   prompt: string;
@@ -17,6 +20,11 @@ export interface Task {
   agentsEnabled?: boolean;
   agentConcurrency?: number;
   sandbox?: "read-only";
+}
+
+export interface WorkspaceContext {
+  root: string;
+  trustedBaseSha?: string;
 }
 
 function positiveInteger(value: string | undefined, name: string) {
@@ -117,15 +125,80 @@ function checkAgentDirectory(path: string) {
   }
 }
 
-function workflowWorkspace(vars: NodeJS.ProcessEnv, home: string) {
-  const { CODEX_WORKSPACE, GITHUB_WORKSPACE: root, CODEX_SUBSCRIPTION_BRANCH: branch, GITHUB_SHA: sha } = vars;
+function gitCommand(root: string, pathEnv: string | undefined, args: string[], binary = false) {
+  return spawnSync("git", [
+    "--no-optional-locks", "-c", `safe.directory=${root}`, "-c", "core.fsmonitor=false",
+    "-c", "core.hooksPath=/dev/null", ...args,
+  ], {
+    cwd: root,
+    env: { PATH: pathEnv, GIT_CONFIG_NOSYSTEM: "1", GIT_TERMINAL_PROMPT: "0" },
+    encoding: binary ? undefined : "utf8",
+    maxBuffer: 16 * 1024 * 1024,
+    timeout: 15000,
+  });
+}
+
+function listTrustedAgentEntries(root: string, pathEnv: string | undefined, baseSha: string) {
+  const result = gitCommand(root, pathEnv, ["ls-tree", "-r", "-z", baseSha, "--", ...agentPaths]);
+  if (result.status !== 0) throw new Error("Cannot inspect trusted base agent files");
+  const entries: { oid: string; path: string }[] = [];
+  for (const record of (result.stdout as string).split("\0")) {
+    if (!record) continue;
+    const tab = record.indexOf("\t");
+    if (tab === -1) throw new Error("Unexpected Git tree output");
+    const [mode, type, oid] = record.slice(0, tab).split(" ");
+    const filePath = record.slice(tab + 1);
+    if (!["100644", "100755"].includes(mode) || type !== "blob" || !shaPattern.test(oid)) {
+      throw new Error("Expected regular agent files without symlinks");
+    }
+    const segments = filePath.split("/");
+    if (!filePath || filePath.startsWith("/") || segments.some(seg => !seg || seg === "." || seg === "..")) {
+      throw new Error("Invalid agent file path in trusted base");
+    }
+    entries.push({ oid, path: filePath });
+  }
+  return entries;
+}
+
+function stageTrustedBaseInstructions(
+  root: string,
+  pathEnv: string | undefined,
+  baseSha: string,
+  temp: string,
+  taskHome: string,
+) {
+  const entries = listTrustedAgentEntries(root, pathEnv, baseSha);
+  const readBlob = (oid: string) => {
+    const blob = gitCommand(root, pathEnv, ["cat-file", "blob", oid], true);
+    if (blob.status !== 0 || !Buffer.isBuffer(blob.stdout)) throw new Error("Cannot read trusted base agent file");
+    return blob.stdout;
+  };
+  const rootDoc = entries.find(e => e.path === "AGENTS.override.md") ?? entries.find(e => e.path === "AGENTS.md");
+  if (rootDoc) writeFileSync(join(taskHome, "AGENTS.md"), readBlob(rootDoc.oid));
+  for (const entry of entries) {
+    if (!entry.path.startsWith(".agents/skills/")) continue;
+    const dest = join(temp, entry.path);
+    mkdirSync(dirname(dest), { recursive: true });
+    writeFileSync(dest, readBlob(entry.oid));
+  }
+}
+
+function workflowWorkspace(vars: NodeJS.ProcessEnv, home: string): WorkspaceContext | undefined {
+  const {
+    CODEX_WORKSPACE,
+    GITHUB_WORKSPACE: root,
+    CODEX_SUBSCRIPTION_BRANCH: branch,
+    GITHUB_SHA: sha,
+    GITHUB_EVENT_NAME: event,
+    CODEX_SUBSCRIPTION_PR_BASE_SHA: prBaseSha,
+    CODEX_SUBSCRIPTION_PR_HEAD_SHA: prHeadSha,
+  } = vars;
   if (CODEX_WORKSPACE === undefined || CODEX_WORKSPACE === "false") return;
   if (CODEX_WORKSPACE !== "true") throw new Error("CODEX_WORKSPACE must be true or false");
-  // gh-aw 1.4.8 restores .agents and AGENTS.md for this custom engine on PRs,
-  // not AGENTS.override.md or .codex. Never use a PR checkout for discovery.
-  if (!branch || vars.GITHUB_REF !== `refs/heads/${branch}` || !sha || !/^[a-f0-9]{40}$/.test(sha) ||
-      !["workflow_dispatch", "push", "schedule"].includes(vars.GITHUB_EVENT_NAME ?? "")) {
-    throw new Error("Native workspace requires a trusted private default-branch run");
+  const isDefaultBranchEvent = ["workflow_dispatch", "push", "schedule"].includes(event ?? "");
+  const isPullRequestEvent = ["pull_request", "pull_request_review", "pull_request_review_comment"].includes(event ?? "");
+  if (!branch || (!isDefaultBranchEvent && !isPullRequestEvent)) {
+    throw new Error("Native workspace requires a trusted private default-branch or internal pull request run");
   }
   const session = realpathSync(home);
   if (!root || root === sep || root !== realpathSync(root) ||
@@ -134,20 +207,46 @@ function workflowWorkspace(vars: NodeJS.ProcessEnv, home: string) {
     throw new Error("Expected a separate Git checkout in GITHUB_WORKSPACE");
   }
   const git = (...args: string[]) => {
-    const result = spawnSync("git", ["--no-optional-locks", "-c", `safe.directory=${root}`,
-      "-c", "core.fsmonitor=false", ...args], {
-      cwd: root, env: { PATH: vars.PATH, GIT_CONFIG_NOSYSTEM: "1" }, encoding: "utf8", timeout: 15000,
-    });
+    const result = gitCommand(root, vars.PATH, args);
     if (result.status !== 0) throw new Error("Cannot verify workspace checkout");
-    return result.stdout;
+    return result.stdout as string;
   };
+
+  if (isPullRequestEvent) {
+    if (!prBaseSha || !shaPattern.test(prBaseSha) || !prHeadSha || !shaPattern.test(prHeadSha)) {
+      throw new Error("PR workspace requires an internal private pull request targeting the default branch");
+    }
+    const baseType = gitCommand(root, vars.PATH, ["cat-file", "-t", prBaseSha]);
+    if (baseType.status !== 0 || (baseType.stdout as string).trim() !== "commit") {
+      throw new Error(`PR workspace requires base commit ${prBaseSha} in local Git history (set checkout: fetch-depth: 0)`);
+    }
+    const currentHead = git("rev-parse", "HEAD").trim();
+    const matchesMergeHead = Boolean(
+      sha && shaPattern.test(sha) && currentHead === sha &&
+      gitCommand(root, vars.PATH, ["merge-base", "--is-ancestor", prHeadSha, currentHead]).status === 0 &&
+      gitCommand(root, vars.PATH, ["merge-base", "--is-ancestor", prBaseSha, currentHead]).status === 0,
+    );
+    if (currentHead !== prHeadSha && !matchesMergeHead) {
+      throw new Error("Workspace HEAD differs from the trusted pull request revision");
+    }
+    // Validate trusted base tree has no symlinks and PR root agent paths are not symlinks.
+    listTrustedAgentEntries(root, vars.PATH, prBaseSha);
+    for (const name of agentPaths) {
+      const stat = lstatSync(join(root, name), { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) throw new Error("Expected regular agent files without symlinks");
+    }
+    return { root, trustedBaseSha: prBaseSha };
+  }
+
+  if (vars.GITHUB_REF !== `refs/heads/${branch}` || !sha || !shaPattern.test(sha)) {
+    throw new Error("Native workspace requires a trusted private default-branch run");
+  }
   if (git("rev-parse", "HEAD").trim() !== sha) throw new Error("Workspace HEAD differs from the trusted revision");
-  const paths = ["AGENTS.md", "AGENTS.override.md", ".agents", ".codex"];
-  if (git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...paths)) {
+  if (git("status", "--porcelain", "--ignored", "--untracked-files=all", "--", ...agentPaths)) {
     throw new Error("Workspace agent files must match the trusted checkout");
   }
   // Codex follows skill symlinks, including when reading host-side skills.
-  for (const name of paths) {
+  for (const name of agentPaths) {
     const path = join(root, name);
     const stat = lstatSync(path, { throwIfNoEntry: false });
     if (!stat) continue;
@@ -156,7 +255,7 @@ function workflowWorkspace(vars: NodeJS.ProcessEnv, home: string) {
     }
     if (stat.isDirectory()) checkAgentDirectory(path);
   }
-  return root;
+  return { root };
 }
 
 function supportsProjectDiscovery(command: string, filesystem: string, temp: string, taskHome: string) {
@@ -197,7 +296,7 @@ function shellEnvConfig(workspace: string) {
   return `shell_environment_policy.set={${entries.join(",")}}`;
 }
 
-async function openExecBridge(execDir: string, workspace: string, mode: "read-only") {
+async function openExecBridge(execDir: string, workspace: string, mode: "read-only", maskAgentPaths = false) {
   const brokerSocket = join(execDir, "broker.sock");
   if (!execDir.startsWith("/") || !lstatSync(brokerSocket, { throwIfNoEntry: false })?.isSocket()) {
     throw new Error(`Missing sandbox broker socket at ${brokerSocket}. Mount ${execDir}:${execDir}:ro in sandbox.agent.mounts.`);
@@ -217,7 +316,8 @@ async function openExecBridge(execDir: string, workspace: string, mode: "read-on
     control.once("error", err => fail(new Error(`Sandbox broker connection failed: ${err.message}`)));
     control.once("close", () => fail(new Error("Sandbox broker closed before provisioning")));
     control.once("connect", () => {
-      control.write(JSON.stringify({ workspace, mode }) + "\n");
+      const payload = maskAgentPaths ? { workspace, mode, maskAgentPaths: true } : { workspace, mode };
+      control.write(JSON.stringify(payload) + "\n");
     });
     control.on("data", chunk => {
       buffer += chunk.toString("utf8");
@@ -320,10 +420,11 @@ export async function execute(
   home: string,
   gatewayPath?: string,
   command = "codex",
-  workspace?: string,
+  workspace?: string | WorkspaceContext,
   execDir = execBrokerDir,
 ): Promise<string> {
-  if (task.sandbox && !workspace) {
+  const ws = typeof workspace === "string" ? { root: workspace } : workspace;
+  if (task.sandbox && !ws) {
     throw new Error("CODEX_SANDBOX=read-only requires CODEX_WORKSPACE=true");
   }
   const env = codexEnv(home);
@@ -336,8 +437,8 @@ export async function execute(
     "-c", 'forced_login_method="chatgpt"', "-c", 'model_provider="openai"',
     "-c", 'shell_environment_policy.inherit="none"',
   ];
-  if (task.sandbox === "read-only" && workspace) {
-    args.push("-s", "danger-full-access", "-C", workspace, "-c", shellEnvConfig(workspace));
+  if (task.sandbox === "read-only" && ws) {
+    args.push("-s", "danger-full-access", "-C", ws.root, "-c", shellEnvConfig(ws.root));
   } else {
     args.push("--disable", "shell_tool", "-c", 'default_permissions="gateway"', "-c", filesystem);
   }
@@ -363,16 +464,30 @@ export async function execute(
   const temp = mkdtempSync(join(tmpdir(), "codex-subscription-"));
   let taskHome: string | undefined;
   let bridge: Awaited<ReturnType<typeof openExecBridge>> | undefined;
+  let runCwd = temp;
   try {
     checkLogin(home, temp, command);
-    if (workspace) {
+    if (ws) {
       taskHome = mkdtempSync(join(home, "task-"));
-      if (task.sandbox === "read-only") {
-        bridge = await openExecBridge(execDir, workspace, task.sandbox);
-        env.CODEX_EXEC_SERVER_URL = bridge.url;
-      } else if (!supportsProjectDiscovery(command, filesystem, temp, taskHome)) {
+      if (ws.trustedBaseSha) {
+        // Load instructions and skills strictly from the trusted base commit, never the PR tree.
         args.push("-c", "project_doc_max_bytes=0");
-        linkProjectInstructions(workspace, temp, taskHome);
+        stageTrustedBaseInstructions(ws.root, process.env.PATH, ws.trustedBaseSha, temp, taskHome);
+        if (task.sandbox === "read-only") {
+          bridge = await openExecBridge(execDir, ws.root, task.sandbox, true);
+          env.CODEX_EXEC_SERVER_URL = bridge.url;
+          runCwd = ws.root;
+        }
+      } else if (task.sandbox === "read-only") {
+        bridge = await openExecBridge(execDir, ws.root, task.sandbox, false);
+        env.CODEX_EXEC_SERVER_URL = bridge.url;
+        runCwd = ws.root;
+      } else {
+        runCwd = ws.root;
+        if (!supportsProjectDiscovery(command, filesystem, temp, taskHome)) {
+          args.push("-c", "project_doc_max_bytes=0");
+          linkProjectInstructions(ws.root, temp, taskHome);
+        }
       }
       // Codex 0.177.4 resolves this link before atomically refreshing the file.
       symlinkSync(join(home, "auth.json"), join(taskHome, "auth.json"));
@@ -384,7 +499,7 @@ export async function execute(
     const minutes = Number(process.env.GH_AW_TIMEOUT_MINUTES || 5);
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 360) throw new Error("Invalid workflow timeout");
     const stdout = await runCodexProcess(command, [...args, "-"], {
-      cwd: workspace ?? temp, env, input: task.prompt, timeoutMs: minutes * 60000,
+      cwd: runCwd, env, input: task.prompt, timeoutMs: minutes * 60000,
     });
     const answer = stdout.trim();
     if (!answer) throw new Error("Codex returned an empty response");

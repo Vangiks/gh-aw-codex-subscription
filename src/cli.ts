@@ -48,6 +48,8 @@ export function renderEngine() {
           CODEX_SUBSCRIPTION_HOME: sessionHome,
           CODEX_SUBSCRIPTION_EXEC: execBrokerDir,
           CODEX_SUBSCRIPTION_BRANCH: "${{ github.event.repository.private == true && github.event.repository.default_branch || '' }}",
+          CODEX_SUBSCRIPTION_PR_BASE_SHA: "${{ github.event.repository.private == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch && github.event.pull_request.base.sha || '' }}",
+          CODEX_SUBSCRIPTION_PR_HEAD_SHA: "${{ github.event.repository.private == true && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.base.ref == github.event.repository.default_branch && github.event.pull_request.head.sha || '' }}",
         },
       },
       "harness-script": outputText + "runWorkflow().catch(error => { console.error(error); process.exitCode = 1; });\n",

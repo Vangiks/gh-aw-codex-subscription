@@ -66,7 +66,10 @@ function fixture(t: TestContext) {
     const done = execEcho => {
       fs.writeFileSync(home + "/invoked", JSON.stringify({
         cwd:process.cwd(), task, login:link(task + "/auth.json"), doc:link(task + "/AGENTS.md"),
+        docText: fs.existsSync(task + "/AGENTS.md") ? fs.readFileSync(task + "/AGENTS.md", "utf8") : undefined,
         skills:link(process.env.HOME + "/.agents/skills"),
+        skillNames: fs.existsSync(process.env.HOME + "/.agents/skills") ? fs.readdirSync(process.env.HOME + "/.agents/skills").sort() : [],
+        skillBody: fs.existsSync(process.env.HOME + "/.agents/skills/example/SKILL.md") ? fs.readFileSync(process.env.HOME + "/.agents/skills/example/SKILL.md", "utf8") : undefined,
         prompt:fs.readFileSync(0,"utf8"), args, header:process.env.CODEX_GATEWAY_HEADER_0,
         bypass:process.env.NO_PROXY, execUrl:process.env.CODEX_EXEC_SERVER_URL, execEcho
       }));
@@ -311,6 +314,94 @@ test("read-only sandbox bridges CODEX_EXEC_SERVER_URL through the broker and fai
   assert.ok(call.args.some((a: string) => a.includes("GIT_OPTIONAL_LOCKS")));
   assert.match(call.bypass, /127\.0\.0\.1/);
   assert.equal(controlClosed, true);
+});
+
+test("internal PR review stages instructions strictly from the trusted base commit and masks PR agent paths", async t => {
+  const { dir, root, env, run, commit, invoked } = workspaceFixture(t);
+  const baseSha = env.GITHUB_SHA;
+  // Simulate an untrusted PR commit that modifies AGENTS.md, adds AGENTS.override.md,
+  // tampers with an existing skill, adds a new evil skill, and changes application code.
+  writeFileSync(join(root, "AGENTS.md"), "PR_AGENTS_INJECTION");
+  writeFileSync(join(root, "AGENTS.override.md"), "PR_OVERRIDE_INJECTION");
+  writeFileSync(join(root, ".agents/skills/example/SKILL.md"), "PR_SKILL_INJECTION");
+  mkdirSync(join(root, ".agents/skills/evil"), { recursive: true });
+  writeFileSync(join(root, ".agents/skills/evil/SKILL.md"), "PR_EVIL_SKILL");
+  writeFileSync(join(root, "app.ts"), "export const changed = true;\n");
+  const headSha = commit();
+
+  const prEnv = {
+    ...env,
+    GITHUB_EVENT_NAME: "pull_request",
+    GITHUB_REF: "refs/pull/7/merge",
+    GITHUB_SHA: headSha,
+    CODEX_SUBSCRIPTION_PR_BASE_SHA: baseSha,
+    CODEX_SUBSCRIPTION_PR_HEAD_SHA: headSha,
+  };
+
+  // 1. Without sandbox: cwd stays isolated (not root), instructions come strictly from baseSha
+  const withoutSandbox = run(prEnv);
+  assert.equal(withoutSandbox.status, 0, withoutSandbox.stderr);
+  const firstCall = invoked();
+  assert.notEqual(firstCall.cwd, root);
+  assert.ok(firstCall.args.includes("project_doc_max_bytes=0"));
+  assert.equal(firstCall.docText, "instructions");
+  assert.deepEqual(firstCall.skillNames, ["example"]);
+  assert.equal(firstCall.skillBody, "example");
+
+  // 2. With read-only sandbox: broker receives maskAgentPaths=true, base instructions still used
+  const execDir = join(dir, "pr-exec-broker");
+  mkdirSync(execDir);
+  const sessionName = `s-${"b".repeat(32)}.sock`;
+  const sessionServer = createServer(conn => conn.on("data", data => conn.end(`ECHO:${data.toString("utf8")}`)));
+  await new Promise<void>(r => sessionServer.listen(join(execDir, sessionName), r));
+  t.after(() => sessionServer.close());
+
+  let brokerPayload: { workspace?: string; mode?: string; maskAgentPaths?: boolean } | undefined;
+  const brokerServer = createServer(control => {
+    let buf = "";
+    control.on("data", chunk => {
+      buf += chunk.toString("utf8");
+      if (!buf.includes("\n")) return;
+      brokerPayload = JSON.parse(buf.trim());
+      control.write(JSON.stringify({ ok: true, socket: sessionName }) + "\n");
+    });
+  });
+  await new Promise<void>(r => brokerServer.listen(join(execDir, "broker.sock"), r));
+  t.after(() => brokerServer.close());
+
+  const sandboxRes = await new Promise<{ status: number | null; stderr: string }>((resolve, reject) => {
+    const proc = spawn(process.execPath, [join(dir, "engine.cjs")], {
+      env: {
+        HOME: dir, TMPDIR: dir, PATH: `${dir}:${process.env.PATH}`, RUNNER_TEMP: dir,
+        GH_AW_PROMPT: join(dir, "prompt"), CODEX_SUBSCRIPTION_HOME: dir,
+        ...prEnv, CODEX_SANDBOX: "read-only", CODEX_SUBSCRIPTION_EXEC: execDir,
+      },
+    });
+    let stderr = "";
+    proc.stderr.on("data", (d: Buffer) => { stderr += d.toString("utf8"); });
+    proc.on("error", reject);
+    proc.on("close", (status: number | null) => resolve({ status, stderr }));
+  });
+  assert.equal(sandboxRes.status, 0, sandboxRes.stderr);
+  assert.deepEqual(brokerPayload, { workspace: root, mode: "read-only", maskAgentPaths: true });
+  const secondCall = invoked();
+  assert.equal(secondCall.cwd, root);
+  assert.ok(secondCall.args.includes("project_doc_max_bytes=0"));
+  assert.equal(secondCall.docText, "instructions");
+  assert.deepEqual(secondCall.skillNames, ["example"]);
+  assert.equal(secondCall.skillBody, "example");
+
+  // 3. Reject fork PR (missing PR SHAs), pull_request_target, missing base commit, wrong HEAD, or symlinked PR agent path
+  for (const override of [
+    { CODEX_SUBSCRIPTION_PR_BASE_SHA: "" },
+    { GITHUB_EVENT_NAME: "pull_request_target" },
+    { CODEX_SUBSCRIPTION_PR_BASE_SHA: "0".repeat(40) },
+    { CODEX_SUBSCRIPTION_PR_HEAD_SHA: "1".repeat(40) },
+  ]) {
+    assert.equal(run({ ...prEnv, ...override }).status, 1);
+  }
+  symlinkSync("/etc/passwd", join(root, ".codex"));
+  assert.match(run(prEnv).stderr, /without symlinks/);
 });
 
 test("local preview reads a standalone workflow without checkout, file list or output schema", t => {

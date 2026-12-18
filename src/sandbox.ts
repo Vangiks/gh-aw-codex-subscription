@@ -17,14 +17,19 @@ export interface BrokerOptions {
   nodeExecutable?: string;
 }
 
+export const agentConfigPaths = ["AGENTS.md", "AGENTS.override.md", ".agents", ".codex"] as const;
+
 export function validateSandboxRequest(raw: string, allowedRoot: string) {
-  let parsed: { workspace?: unknown; mode?: unknown };
+  let parsed: { workspace?: unknown; mode?: unknown; maskAgentPaths?: unknown };
   try {
     parsed = JSON.parse(raw);
   } catch {
     throw new Error("Invalid sandbox request");
   }
   if (parsed.mode !== "read-only") throw new Error("Unsupported sandbox mode");
+  if (parsed.maskAgentPaths !== undefined && typeof parsed.maskAgentPaths !== "boolean") {
+    throw new Error("Invalid maskAgentPaths flag");
+  }
   const { workspace } = parsed;
   if (typeof workspace !== "string" || !workspace.startsWith("/") || /[\0\r\n]/.test(workspace)) {
     throw new Error("Invalid sandbox workspace path");
@@ -53,7 +58,42 @@ export function validateSandboxRequest(raw: string, allowedRoot: string) {
       throw new Error("Refusing to mount workspace with active Git credentials");
     }
   }
-  return { workspace: resolved, mode: "read-only" as const };
+  const maskAgentPaths = parsed.maskAgentPaths === true;
+  if (maskAgentPaths) {
+    for (const name of agentConfigPaths) {
+      const stat = lstatSync(join(resolved, name), { throwIfNoEntry: false });
+      if (stat?.isSymbolicLink()) {
+        throw new Error(`Refusing to mask symlinked agent path: ${name}`);
+      }
+    }
+  }
+  return { workspace: resolved, mode: "read-only" as const, maskAgentPaths };
+}
+
+export function agentMaskMounts(workspace: string, maskRoot: string) {
+  const mounts: string[] = [];
+  const emptyFile = join(maskRoot, "empty-file");
+  const emptyDir = join(maskRoot, "empty-dir");
+  for (const name of agentConfigPaths) {
+    const target = join(workspace, name);
+    const stat = lstatSync(target, { throwIfNoEntry: false });
+    if (!stat) continue;
+    if (stat.isSymbolicLink()) throw new Error(`Refusing to mask symlinked agent path: ${name}`);
+    if (stat.isDirectory()) {
+      mkdirSync(emptyDir, { recursive: true });
+      chmodSync(emptyDir, 0o555);
+      mounts.push("-v", `${emptyDir}:${target}:ro`);
+    } else if (stat.isFile()) {
+      if (!existsSync(emptyFile)) {
+        writeFileSync(emptyFile, "");
+        chmodSync(emptyFile, 0o444);
+      }
+      mounts.push("-v", `${emptyFile}:${target}:ro`);
+    } else {
+      throw new Error(`Unsupported agent path type: ${name}`);
+    }
+  }
+  return mounts;
 }
 
 export function importSandboxImage(tag = sandboxImage) {
@@ -171,8 +211,9 @@ export async function startBroker(options: BrokerOptions = {}) {
       clearTimeout(timer);
 
       let workspace: string;
+      let maskAgentPaths: boolean;
       try {
-        ({ workspace } = validateSandboxRequest(buffer.slice(0, newline), allowedRoot));
+        ({ workspace, maskAgentPaths } = validateSandboxRequest(buffer.slice(0, newline), allowedRoot));
       } catch (error) {
         return fail(error instanceof Error ? error.message : "Invalid sandbox request");
       }
@@ -181,6 +222,8 @@ export async function startBroker(options: BrokerOptions = {}) {
       const container = `codex-exec-${id}`;
       const innerDir = mkdtempSync(join(tmpdir(), `codex-exec-inner-${id}-`));
       chmodSync(innerDir, 0o700);
+      const maskDir = maskAgentPaths ? mkdtempSync(join(tmpdir(), `codex-exec-mask-${id}-`)) : undefined;
+      if (maskDir) chmodSync(maskDir, 0o755);
       const innerSocket = join(innerDir, "exec.sock");
       const sessionName = `s-${id}.sock`;
       const sessionSocket = join(brokerDir, sessionName);
@@ -196,6 +239,7 @@ export async function startBroker(options: BrokerOptions = {}) {
           const rm = spawn("docker", ["rm", "-f", container], { stdio: "ignore" });
           const finish = () => {
             rmSync(innerDir, { recursive: true, force: true });
+            if (maskDir) rmSync(maskDir, { recursive: true, force: true });
             resolve();
           };
           rm.on("close", finish);
@@ -225,6 +269,11 @@ export async function startBroker(options: BrokerOptions = {}) {
         dockerArgs.push(
           "-v", `${innerDir}:/run/codex-exec:rw`,
           "-v", `${workspace}:${workspace}:ro`,
+        );
+        if (maskDir) {
+          dockerArgs.push(...agentMaskMounts(workspace, maskDir));
+        }
+        dockerArgs.push(
           "-w", workspace,
           "--entrypoint", nodeExecutable,
           image, "-e", containerScript,

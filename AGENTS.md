@@ -137,10 +137,14 @@ gh api "repos/$repo/actions/runners" --jq '.runners[] | [.name,.status,.busy]'
 
 ### Обычный проект-потребитель (не E2E)
 
-Только для согласованного проекта. Подставь путь, репозиторий и имя workflow.
+Только для согласованного проекта. Опубликованные релизы подключаются по тегу:
+`imports: [Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@vX.Y.Z]`
+(после смены тега в целевом проекте выполни `gh aw compile --strict`, проверь
+`.github/aw/imports/`, `.lock.yml` и `.github/aw/actions-lock.json`, а на VM
+пересобери образ из того же тега). Для проверки ещё не выпущенной локальной сборки:
 
 ```bash
-# Из движка, когда в целевом проекте уже есть workflow с импортом shared:
+# Из движка, когда в целевом проекте временно используется imports: [shared/codex-subscription.md]:
 pnpm run build
 target=/path/to/consumer
 mkdir -p "$target/.github/workflows/shared"
@@ -148,8 +152,7 @@ cp engine/codex-subscription.md "$target/.github/workflows/shared/"
 (cd "$target" && gh aw compile --strict && git status -sb)
 ```
 
-Проверь Markdown, `.lock.yml` и `.github/aw/actions-lock.json`. После
-согласованной публикации в целевом проекте:
+После согласованной публикации в целевом проекте:
 
 ```bash
 # Терминал 1, из движка:
@@ -179,10 +182,15 @@ gh run watch RUN_ID -R OWNER/REPO --exit-status
   job Safe Outputs. `engine.args` и `engine.config` в `gh-aw` v1.4.8 не
   передаются этому custom engine; поддерживаемые параметры см. в документации.
 - `CODEX_WORKSPACE` по умолчанию выключен. Для `"true"` нужны обычный checkout
-  приватной основной ветки, точный `GITHUB_SHA` и событие `workflow_dispatch`,
-  `push` или `schedule`. Не обходи проверку изменений и ссылок в инструкциях,
-  `.agents` и `.codex`. Для PR `activation-context: base` не восстанавливает
-  `.codex` и `AGENTS.override.md` у этого движка.
+  приватного репозитория: либо основная ветка (`workflow_dispatch`, `push`,
+  `schedule`, точный `GITHUB_SHA`), либо внутренний PR в основную ветку без
+  форков (`pull_request`, `pull_request_review`, `pull_request_review_comment`,
+  с `checkout: { fetch-depth: 0 }`). Не обходи проверку изменений и ссылок в
+  инструкциях, `.agents` и `.codex`. На PR инструкции и `.agents/skills`
+  извлекаются строго из доверенного коммита `base.sha`, а в контейнере
+  `codex-exec-server` пути `AGENTS.md`, `AGENTS.override.md`, `.agents` и
+  `.codex` ветки PR маскируются пустыми `:ro` точками монтирования.
+  `pull_request_target` и PR из форков всегда запрещены.
 - Не включай `--trust`, локальный shell в контейнере сессии, hooks, плагины
   или полный доступ к диску для обхода ошибок sandbox. При запрете namespace
   `bubblewrap` движок подключает проверенные инструкции через временные
