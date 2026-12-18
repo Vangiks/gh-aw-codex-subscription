@@ -2,6 +2,16 @@
   "name": "gh-aw-codex-subscription",
   "version": "0.1.0",
   "private": true,
+  "description": "Unofficial custom engine and ephemeral self-hosted JIT runner for GitHub Agentic Workflows (gh-aw) using a ChatGPT Codex CLI session",
+  "homepage": "https://github.com/Vangiks/gh-aw-codex-subscription#readme",
+  "bugs": {
+    "url": "https://github.com/Vangiks/gh-aw-codex-subscription/issues"
+  },
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Vangiks/gh-aw-codex-subscription.git"
+  },
   "type": "module",
   "scripts": {
     "format": "oxfmt --write .",

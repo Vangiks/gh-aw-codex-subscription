@@ -1,7 +1,10 @@
 # gh-aw-codex-subscription
 
-Неофициальный движок для [GitHub Agentic Workflows](https://github.github.com/gh-aw/).
+Неофициальный независимый движок для [GitHub Agentic Workflows](https://github.github.com/gh-aw/).
 Запускает Codex CLI с отдельной сессией ChatGPT, без ключей OpenAI API.
+Проект не аффилирован с OpenAI или GitHub; пользователи самостоятельно отвечают
+за соблюдение условий своей подписки и рекомендаций по
+[CI/CD-авторизации ChatGPT](https://learn.chatgpt.com/docs/auth/ci-cd-auth).
 Для доверенных приватных проектов, не для публичных runner и PR из форков.
 
 Задача, инструменты и публикация результатов задаются в Markdown workflow
@@ -53,3 +56,4 @@ pnpm run doctor --live    # один реальный запрос без фай
 - [Установка и регистрация одноразового runner](docs/installation.md)
 - [Настройки, безопасность и локальная разработка](docs/configuration.md)
 - [Пример ревью с предпросмотром Issue](docs/workflows/repository-review.md)
+- [Участие в разработке](CONTRIBUTING.md) · [Политика безопасности](SECURITY.md) · [Лицензия MIT](LICENSE)
