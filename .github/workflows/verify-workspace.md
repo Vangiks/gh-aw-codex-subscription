@@ -41,11 +41,11 @@ network:
 
 Test automatic project instructions and native Codex skill expansion.
 Take the root marker from your already loaded AGENTS.md instructions.
-Spawn exactly two independent native subagents, one per skill: fixture-east
-and fixture-west. In each child message explicitly invoke its skill by
-prefixing the skill name with a dollar sign without a space. Ask the child
-to return only its marker from the injected skill body, without using any
-tools, including Safe Outputs. Wait for both results.
+Use $fixture-east and $fixture-west as two independent tasks. Their
+instructions apply only to the assigned child, not the coordinating parent.
+Spawn exactly two native subagents with fresh context. Pass each one its
+own expanded skill instructions verbatim in its message, not just the
+skill name. Ask it to return its marker. Wait for both child responses.
 
 Only the parent calls safeoutputs noop exactly once with the three markers
 joined by colons, in root:east:west order, with no spaces or other text.
