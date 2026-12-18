@@ -26,8 +26,10 @@ services:
     command: [listen]
     volumes:
       - session:/var/lib/gh-aw-codex
-      # Anonymous: removed with `compose run --rm`, never the host daemon.
-      - /var/lib/docker
+      # Persistent image cache for the inner DinD daemon; containers, volumes,
+      # networks, and build cache are pruned on startup before accepting a job.
+      - dind-cache:/var/lib/docker
 
 volumes:
   session:
+  dind-cache:

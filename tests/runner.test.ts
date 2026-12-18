@@ -5,21 +5,18 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { parse } from "yaml";
-import { cachePlan } from "../src/runner.ts";
+import { cachePlan, matchesRunnerJob } from "../src/runner.ts";
 
 test("only the runner gets privileges; neither service mounts the host socket", () => {
   const { codex, runner } = parse(readFileSync("docker-compose.yaml", "utf8")).services;
   assert.ok(!codex.privileged);
   assert.deepEqual(runner.profiles, ["actions"]);
   assert.equal(runner.cgroup, "private");
+  assert.deepEqual(codex.volumes, ["session:/var/lib/gh-aw-codex"]);
+  assert.deepEqual(runner.volumes, ["session:/var/lib/gh-aw-codex", "dind-cache:/var/lib/docker"]);
   for (const service of [codex, runner]) {
     assert.ok(!service.ports);
-    assert.ok(service.volumes.includes("session:/var/lib/gh-aw-codex"));
-    assert.ok(
-      service.volumes.every((v: string) =>
-        ["session:/var/lib/gh-aw-codex", "/var/lib/docker"].includes(v),
-      ),
-    );
+    assert.ok(service.volumes.every((v: string) => !v.includes("docker.sock")));
   }
 });
 
@@ -44,6 +41,11 @@ function cli(args: string[], overrides: NodeJS.ProcessEnv = {}) {
       `
       case "$4" in
         repos/test/target) echo "$VISIBILITY" ;;
+        repos/test/target/actions/runs\\?status=in_progress*)
+          if [ -n "$RUNS_JSON" ]; then printf '%s\\n' "$RUNS_JSON"; else echo '{"workflow_runs":[]}'; fi ;;
+        repos/test/target/actions/runs\\?status=queued*) echo '{"workflow_runs":[]}' ;;
+        repos/test/target/actions/runs/42/jobs*)
+          if [ -n "$JOBS_JSON" ]; then printf '%s\\n' "$JOBS_JSON"; else echo '{"jobs":[]}'; fi ;;
         */actions/runners/generate-jitconfig) echo registration >&2; echo mock-configuration ;;
         *) exit 2 ;;
       esac`,
@@ -90,4 +92,48 @@ test("JIT registration needs only a private repo and a valid login, not a workfl
   assert.equal(result.stdout.trim(), "listening");
   assert.doesNotMatch(result.stdout + result.stderr, /mock-configuration/);
   assert.equal(cli([...args, "unused"]).status, 1);
+});
+
+test("matchesRunnerJob matches only queued jobs carrying all required labels", () => {
+  assert.equal(
+    matchesRunnerJob({ status: "queued", labels: ["self-hosted", "linux", "codex-subscription"] }),
+    true,
+  );
+  assert.equal(
+    matchesRunnerJob(
+      { status: "queued", labels: ["self-hosted", "linux", "custom-label"] },
+      "custom-label",
+    ),
+    true,
+  );
+  for (const job of [
+    { status: "in_progress", labels: ["self-hosted", "linux", "codex-subscription"] },
+    { status: "queued", labels: ["ubuntu-latest"] },
+    { status: "queued", labels: ["self-hosted", "codex-subscription"] },
+    { status: "queued", labels: ["self-hosted", "linux", "other"] },
+  ]) {
+    assert.equal(matchesRunnerJob(job), false);
+  }
+});
+
+test("watch starts an ephemeral runner only when a matching queued job is found", () => {
+  const idle = cli(["watch", "test/target", "--once"]);
+  assert.equal(idle.status, 0, idle.stderr);
+  assert.doesNotMatch(idle.stderr, /registration/);
+  assert.doesNotMatch(idle.stdout, /listening/);
+
+  const active = cli(["watch", "test/target", "--once"], {
+    RUNS_JSON: JSON.stringify({ workflow_runs: [{ id: 42 }] }),
+    JOBS_JSON: JSON.stringify({
+      jobs: [{ status: "queued", labels: ["self-hosted", "linux", "codex-subscription"] }],
+    }),
+  });
+  assert.equal(active.status, 0, active.stderr);
+  assert.match(active.stderr, /registration/);
+  assert.match(active.stdout, /listening/);
+  assert.doesNotMatch(active.stdout + active.stderr, /mock-configuration/);
+
+  assert.equal(cli(["watch", "test/target", "--once"], { VISIBILITY: "public" }).status, 1);
+  assert.equal(cli(["watch", "test/target", "--interval", "1", "--once"]).status, 1);
+  assert.equal(cli(["watch"]).status, 1);
 });

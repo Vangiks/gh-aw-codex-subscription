@@ -1,7 +1,19 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { gunzipSync } from "node:zlib";
+
+export interface WorkflowJob {
+  status?: string;
+  labels?: string[];
+}
+
+export interface WatchOptions {
+  intervalSeconds?: number;
+  label?: string;
+  once?: boolean;
+}
 
 export function compose(args: string[], input?: string) {
   const result = spawnSync("docker", ["compose", ...args], {
@@ -16,21 +28,40 @@ export function compose(args: string[], input?: string) {
   }
 }
 
-export function start(repo: string, runId?: number) {
+function validateRepo(repo: string) {
   if (!/^[\w-]+\/[\w.-]+$/.test(repo) || ["..", "."].includes(repo.split("/")[1])) {
     throw new Error("Expected OWNER/REPO");
   }
-  const api = (path: string, ...args: string[]) =>
-    execFileSync("gh", ["api", "--hostname", "github.com", `repos/${repo}${path}`, ...args], {
-      encoding: "utf8",
-    }).trim();
-  if (api("", "--jq", ".visibility") !== "private") {
+}
+
+function validateLabel(label: string) {
+  if (!/^[\w.-]+$/.test(label)) {
+    throw new Error("Invalid runner label");
+  }
+}
+
+function repoApi(repo: string, path: string, ...args: string[]) {
+  return execFileSync("gh", ["api", "--hostname", "github.com", `repos/${repo}${path}`, ...args], {
+    encoding: "utf8",
+    timeout: 30000,
+  }).trim();
+}
+
+function assertPrivateRepo(repo: string) {
+  validateRepo(repo);
+  if (repoApi(repo, "", "--jq", ".visibility") !== "private") {
     throw new Error("Only trusted private repositories are supported");
   }
+}
+
+export function start(repo: string, runId?: number, customLabel?: string) {
+  assertPrivateRepo(repo);
+  const label = runId ? `codex-e2e-${runId}` : (customLabel ?? "codex-subscription");
+  validateLabel(label);
   compose(["run", "--rm", "-T", "codex", "status"]);
-  const label = runId ? `codex-e2e-${runId}` : "codex-subscription";
   // Pass the one-job configuration via stdin, not an argument or a persistent file.
-  const config = api(
+  const config = repoApi(
+    repo,
     "/actions/runners/generate-jitconfig",
     "-X",
     "POST",
@@ -55,6 +86,100 @@ export function start(repo: string, runId?: number) {
     ? ["--entrypoint", "timeout", "runner", "40m", "subscription-runner", "listen"]
     : ["runner"];
   compose(["run", "--rm", "-T", ...runner], config + "\n");
+}
+
+export function matchesRunnerJob(job: WorkflowJob, label = "codex-subscription") {
+  const labels = job.labels ?? [];
+  return (
+    job.status === "queued" &&
+    labels.includes("self-hosted") &&
+    labels.includes("linux") &&
+    labels.includes(label)
+  );
+}
+
+function findQueuedRun(repo: string, label: string): number | undefined {
+  const runIds = new Set<number>();
+  for (const status of ["in_progress", "queued"]) {
+    const raw = repoApi(repo, `/actions/runs?status=${status}&per_page=10`);
+    const { workflow_runs: runs = [] } = JSON.parse(raw) as { workflow_runs?: { id: number }[] };
+    for (const run of runs) {
+      if (Number.isSafeInteger(run.id) && run.id > 0) {
+        runIds.add(run.id);
+      }
+    }
+  }
+  for (const id of runIds) {
+    const raw = repoApi(repo, `/actions/runs/${id}/jobs?per_page=30`);
+    const { jobs = [] } = JSON.parse(raw) as { jobs?: WorkflowJob[] };
+    if (jobs.some(job => matchesRunnerJob(job, label))) {
+      return id;
+    }
+  }
+  return undefined;
+}
+
+export async function watch(repos: string[], options: WatchOptions = {}) {
+  if (!repos.length) {
+    throw new Error("Expected at least one OWNER/REPO");
+  }
+  const uniqueRepos = [...new Set(repos)];
+  const intervalSeconds = options.intervalSeconds ?? 20;
+  if (!Number.isInteger(intervalSeconds) || intervalSeconds < 5 || intervalSeconds > 3600) {
+    throw new Error("Interval must be an integer between 5 and 3600 seconds");
+  }
+  const label = options.label ?? "codex-subscription";
+  validateLabel(label);
+  for (const repo of uniqueRepos) {
+    assertPrivateRepo(repo);
+  }
+  compose(["run", "--rm", "-T", "codex", "status"]);
+
+  const controller = new AbortController();
+  const stop = () => controller.abort();
+  process.on("SIGINT", stop);
+  process.on("SIGTERM", stop);
+  console.log(
+    `Watching ${uniqueRepos.join(", ")} for [${label}] jobs every ${intervalSeconds}s...`,
+  );
+  try {
+    while (!controller.signal.aborted) {
+      let dispatched = false;
+      for (const repo of uniqueRepos) {
+        if (controller.signal.aborted) {
+          break;
+        }
+        try {
+          const runId = findQueuedRun(repo, label);
+          if (runId !== undefined) {
+            console.log(
+              `Queued job detected in ${repo} (run ${runId}); starting ephemeral runner...`,
+            );
+            start(repo, undefined, label);
+            dispatched = true;
+          }
+        } catch (error) {
+          console.error(
+            `Watch error for ${repo}:`,
+            error instanceof Error ? error.message : String(error),
+          );
+        }
+      }
+      if (options.once || controller.signal.aborted) {
+        break;
+      }
+      if (!dispatched) {
+        try {
+          await delay(intervalSeconds * 1000, undefined, { signal: controller.signal });
+        } catch {
+          break;
+        }
+      }
+    }
+  } finally {
+    process.off("SIGINT", stop);
+    process.off("SIGTERM", stop);
+  }
 }
 
 // Optional optimization: prefetch pinned dependencies from a consumer's lock.

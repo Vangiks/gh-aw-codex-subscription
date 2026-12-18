@@ -54,7 +54,8 @@ pnpm run doctor --live    # run one minimal live prompt check
 
 `pnpm preview path/to/workflow.md` sends only the workflow prompt (use `--stdin` to append
 extra input). Preview mode does not attach MCP servers, mount a checkout, or publish outputs.
-To run one job for a private repository, execute `pnpm start OWNER/REPO`.
+To run one job for a private repository, execute `pnpm start OWNER/REPO`, or keep an
+on-demand watcher running with `pnpm watch OWNER/REPO`.
 
 ## Development
 

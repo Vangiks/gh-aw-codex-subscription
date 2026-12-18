@@ -30,7 +30,8 @@
     "login": "node src/cli.ts login",
     "doctor": "node src/cli.ts doctor",
     "preview": "node src/cli.ts preview",
-    "start": "node src/cli.ts start"
+    "start": "node src/cli.ts start",
+    "watch": "node src/cli.ts watch"
   },
   "dependencies": {
     "yaml": "2.9.1"

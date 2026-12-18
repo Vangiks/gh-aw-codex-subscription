@@ -5,7 +5,7 @@ import { parseArgs } from "node:util";
 import ts from "typescript";
 import { parse, stringify } from "yaml";
 import { execBrokerDir, sessionHome, taskFromWorkflow, type Task } from "./engine.ts";
-import { cachePlan, compose, start } from "./runner.ts";
+import { cachePlan, compose, start, watch } from "./runner.ts";
 
 const engineFile = "engine/codex-subscription.md";
 
@@ -112,7 +112,7 @@ function preview(task: Task) {
   );
 }
 
-function main([command, ...args]: string[]) {
+async function main([command, ...args]: string[]) {
   switch (command) {
     case "build":
       return build();
@@ -191,16 +191,36 @@ function main([command, ...args]: string[]) {
         throw new Error("Usage: pnpm start OWNER/REPO");
       }
       return start(args[0]);
+    case "watch": {
+      const { values, positionals } = parseArgs({
+        args,
+        allowPositionals: true,
+        options: {
+          interval: { type: "string" },
+          label: { type: "string" },
+          once: { type: "boolean" },
+        },
+      });
+      if (!positionals.length) {
+        throw new Error(
+          "Usage: pnpm watch OWNER/REPO [OWNER/REPO ...] [--interval SEC] [--label NAME]",
+        );
+      }
+      const intervalSeconds = values.interval === undefined ? undefined : Number(values.interval);
+      return await watch(positionals, {
+        intervalSeconds,
+        label: values.label,
+        once: values.once,
+      });
+    }
     default:
-      throw new Error("Expected build, setup, login, doctor, preview or start");
+      throw new Error("Expected build, setup, login, doctor, preview, start or watch");
   }
 }
 
 if (import.meta.main) {
-  try {
-    main(process.argv.slice(2));
-  } catch (error) {
+  main(process.argv.slice(2)).catch(error => {
     console.error(error instanceof Error ? error.message : error);
     process.exitCode = 1;
-  }
+  });
 }

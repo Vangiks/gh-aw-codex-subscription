@@ -44,6 +44,7 @@ fi
 
 # AWF needs a daemon sharing the runner filesystem. The classic store avoids
 # containerd snapshot locks on concurrent, interrupted layer downloads.
+sudo -n rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid
 sudo -n dockerd --host=unix:///var/run/docker.sock \
   --feature containerd-snapshotter=false --max-download-attempts=8 \
   --log-level=warn </dev/null &
@@ -54,6 +55,15 @@ for _ in {1..60}; do
   sleep 1
 done
 docker info >/dev/null
+# Keep pulled image layers in dind-cache across runs, but wipe all leftover
+# runtime state (containers, volumes, networks, build cache) from prior runs.
+mapfile -t stale_containers < <(docker ps -aq)
+if (( ${#stale_containers[@]} > 0 )); then
+  docker rm -f "${stale_containers[@]}" >/dev/null 2>&1 || true
+fi
+docker volume prune -f --all >/dev/null 2>&1 || true
+docker network prune -f >/dev/null 2>&1 || true
+docker builder prune -af >/dev/null 2>&1 || true
 if [[ "$1" == check-docker ]]; then
   tar -C / -chf - bin/true lib/x86_64-linux-gnu/libc.so.6 lib64/ld-linux-x86-64.so.2 \
     | docker import - runner-check >/dev/null
