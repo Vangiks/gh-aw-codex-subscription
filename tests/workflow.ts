@@ -1,0 +1,67 @@
+// Compile as a consumer, never writing Actions or lock files into this repository.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { parse, stringify } from "yaml";
+
+const cwd = mkdtempSync(join(tmpdir(), "gh-aw-example-"));
+try {
+  execFileSync("git", ["init", "-q"], { cwd });
+  const workflows = join(cwd, ".github/workflows");
+  mkdirSync(join(workflows, "shared"), { recursive: true });
+  copyFileSync("engine/codex-subscription.md", join(workflows, "shared/codex-subscription.md"));
+  copyFileSync("docs/workflows/repository-review.md", join(workflows, "repository-review.md"));
+  const docs = readFileSync("docs/configuration.md", "utf8");
+  const translation = /```markdown\n([\s\S]*?)```/.exec(docs);
+  assert.ok(translation);
+  writeFileSync(join(workflows, "translate.md"), translation[1]);
+  // Compile the optional settings together as a separate read-only consumer.
+  const github = parse(translation[1].split("---\n")[1]);
+  for (const [, block] of docs.matchAll(/```yaml\n((?:engine|tools):\n[\s\S]*?)```/g)) {
+    Object.assign(github, parse(block));
+  }
+  writeFileSync(join(workflows, "github-read.md"),
+    `---\n${stringify(github)}---\nRead README.md via GitHub MCP and call noop with the title.\n`);
+  execFileSync("gh", ["aw", "compile", "--strict", "--no-check-update"], { cwd, stdio: "inherit" });
+  const read = parse(readFileSync(join(workflows, "github-read.lock.yml"), "utf8")).jobs.agent;
+  const githubGateway = read.steps.find((step: { id: string }) => step.id === "start-mcp-gateway");
+  const githubExec = read.steps.find((step: { id: string }) => step.id === "agentic_execution");
+  assert.match(githubGateway.run, /"GITHUB_READ_ONLY": "1"/);
+  assert.match(githubGateway.run, /"GITHUB_TOOLSETS": "repos"/);
+  assert.ok(githubGateway.env.GITHUB_MCP_SERVER_TOKEN);
+  assert.ok(!githubExec.env.GITHUB_MCP_SERVER_TOKEN);
+  assert.equal(String(githubExec.env.CODEX_AGENTS_ENABLED), "true");
+  assert.equal(String(githubExec.env.CODEX_AGENT_CONCURRENCY), "2");
+  assert.equal(Number(githubExec.env.GH_AW_STARTUP_TIMEOUT), 35);
+  assert.equal(Number(githubExec.env.GH_AW_TOOL_TIMEOUT), 80);
+  const translate = parse(readFileSync(join(workflows, "translate.lock.yml"), "utf8"));
+  const step = translate.jobs.agent.steps.find((step: { id: string }) => step.id === "agentic_execution");
+  assert.equal(step.env.CODEX_REASONING_EFFORT, "low");
+  assert.ok(step.env.GH_AW_MCP_CONFIG);
+  for (const job of Object.values(translate.jobs) as { permissions?: Record<string, string> }[]) {
+    assert.notEqual(job.permissions?.issues, "write");
+  }
+  const { jobs } = parse(readFileSync(join(workflows, "repository-review.lock.yml"), "utf8"));
+  const agent = jobs.agent;
+  const execution = agent.steps.find((step: { id: string }) => step.id === "agentic_execution");
+  const gateway = agent.steps.find((step: { id: string }) => step.id === "start-mcp-gateway");
+  assert.match(gateway.run, /export GH_AW_MCP_CONFIG_ADAPTER="codex-subscription_mcp_config_adapter.cjs"/);
+  // The gateway rejects Safe Outputs' rw mount if the same root is also declared ro.
+  assert.match(gateway.run, /\/review-input:\/workspace:ro/);
+  assert.match(gateway.run, /MCP_GATEWAY_ALLOWED_MOUNT_ROOTS=.*\/review-input:ro,.*\$\{GITHUB_WORKSPACE\}:rw/);
+  assert.match(execution.env.GH_AW_MCP_CONFIG, /\/gh-aw\/mcp-config\/mcp-servers\.json$/);
+  assert.match(execution.run, /--mount \/opt\/codex:\/opt\/codex:ro/);
+  assert.match(execution.run, /codex-subscription_harness\.cjs \/opt\/codex\/bin\/codex/);
+  assert.equal(agent.permissions.contents, "read");
+  assert.ok(!Object.values(agent.permissions).includes("write"));
+  const handler = jobs.safe_outputs.steps.find((step: { env?: Record<string, string> }) =>
+    step.env?.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG);
+  const issue = JSON.parse(handler.env.GH_AW_SAFE_OUTPUTS_HANDLER_CONFIG).create_issue;
+  assert.equal(jobs.safe_outputs.permissions.issues, "write");
+  assert.equal(issue.max, 1);
+  assert.equal(issue.staged, "${{ inputs.publish != true }}");
+} finally {
+  rmSync(cwd, { force: true, recursive: true });
+}

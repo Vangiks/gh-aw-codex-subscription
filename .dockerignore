@@ -1,7 +1,6 @@
 **
-!runner.sh
-!smoke.py
-!cache_actions.py
-!.github/workflows/subscription-smoke.lock.yml
-!.github/workflows/subscription-smoke.md
-!.github/workflows/shared/codex-subscription.md
+!entrypoint.sh
+!src/runner.ts
+!src/auth.ts
+!src/engine.ts
+!.build/cache.json
