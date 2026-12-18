@@ -238,7 +238,10 @@ sequenceDiagram
 ### Режим 2. Native Workspace (`CODEX_WORKSPACE: "true"`)
 
 - Предназначен для автоматического чтения корневого `AGENTS.override.md` / `AGENTS.md` и обнаружения `.agents/skills/` в доверенном репозитории.
-- **Строгие предусловия (`workflowWorkspace` в [src/engine.ts](../src/engine.ts))**: запуск возможен только в приватном репозитории, только на событиях `workflow_dispatch`, `push` или `schedule`, только на основной ветке (`GITHUB_REF == refs/heads/<default_branch>`), при точном совпадении `git rev-parse HEAD` с `GITHUB_SHA`. Каталоги и файлы `AGENTS.md`, `AGENTS.override.md`, `.agents` и `.codex` не должны иметь локальных изменений, неотслеживаемых файлов или символических ссылок. При любом отклонении запуск прерывается **до** обращения к модели.
+- **Строгие предусловия (`workflowWorkspace` в [src/engine.ts](../src/engine.ts))**: запуск возможен только в приватном репозитории в двух доверенных режимах:
+  - **Основная ветка** (`workflow_dispatch`, `push`, `schedule`, `GITHUB_REF == refs/heads/<default_branch>`, точное совпадение `git rev-parse HEAD` с `GITHUB_SHA`): `AGENTS.md`, `AGENTS.override.md`, `.agents` и `.codex` не должны иметь локальных изменений, неотслеживаемых файлов или символических ссылок.
+  - **Внутренний PR в основную ветку без форков** (`pull_request`, `pull_request_review`, `pull_request_review_comment`, обязателен `checkout: { fetch-depth: 0 }`): корневые инструкции и `.agents/skills` извлекаются напрямую из Git-объектов доверенного базового коммита `base.sha` во временный каталог запуска (`project_doc_max_bytes=0`), поэтому изменения этих путей внутри ветки PR не влияют на агента. `pull_request_target` и PR из форков всегда отклоняются.
+  При любом отклонении запуск прерывается **до** обращения к модели.
 - Флаг `--trust` не выдаётся; локальный shell остаётся отключённым (`--disable shell_tool`). Файловый профиль `permissions.gateway.filesystem` разрешает чтение workspace, но явно блокирует каталог сессии (`"/var/lib/gh-aw-codex"="deny"`).
 - **Обход ограничений вложенного `bubblewrap`**: перед привязкой `auth.json` движок выполняет пробный запуск `codex sandbox -P gateway ... -- /bin/true`. Если контейнерное окружение запрещает создание вложенных user namespaces (`bwrap: No permissions to create a new namespace`), движок не расширяет права доступа к диску, а отключает прямое сканирование проекта (`project_doc_max_bytes=0`) и создаёт симлинки только на уже проверенные корневые инструкции и `.agents/skills` во временные домашние каталоги запуска.
 
@@ -286,7 +289,7 @@ flowchart LR
 Почему эта схема безопасна:
 
 1. **Изоляция секретов**: процесс `codex-exec-server` выполняется в отдельном контейнере без `auth.json`, без переменных окружения runner и без заголовков MCP-шлюза (`shell_environment_policy.inherit="none"`, задаётся только чистый `PATH`, `HOME=/tmp` и безопасные флаги Git с `core.hooksPath=/dev/null`).
-2. **Защита от утечки Git-токенов**: перед стартом контейнера `validateSandboxRequest` в [src/sandbox.ts](../src/sandbox.ts) проверяет, что `workspace` находится строго внутри `/home/runner/_work`, не содержит симлинков, не пересекается с `/var/lib/gh-aw-codex`, а в `.git/config` отсутствуют заголовки `extraheader` или `Authorization:`.
+2. **Защита от утечки Git-токенов и подмены инструкций в PR**: перед стартом контейнера `validateSandboxRequest` в [src/sandbox.ts](../src/sandbox.ts) проверяет, что `workspace` находится строго внутри `/home/runner/_work`, не содержит симлинков, не пересекается с `/var/lib/gh-aw-codex`, а в `.git/config` отсутствуют заголовки `extraheader` или `Authorization:`. Для внутренних PR брокер дополнительно маскирует в контейнере `AGENTS.md`, `AGENTS.override.md`, `.agents` и `.codex` ветки PR пустыми read-only точками монтирования.
 3. **Гарантированная очистка**: жизненный цикл контейнера `codex-exec-<id>` привязан к открытому управляющему соединению с `broker.sock`. Как только `engine.ts` завершается (штатно, по ошибке или по тайм-ауту) и сокет закрывается, брокер немедленно выполняет `docker rm -f codex-exec-<id>`.
 
 ---
@@ -330,6 +333,7 @@ flowchart LR
 
 ## Связанные документы
 
+- [Принятые архитектурные решения (ADR)](../adr/)
 - [Установка, сборка образа и регистрация одноразового runner](installation.md)
 - [Настройка workflow, Native Workspace, песочницы чтения и локальные проверки](configuration.md)
 - [Пример workflow ревью репозитория с Safe Outputs](workflows/repository-review.md)
