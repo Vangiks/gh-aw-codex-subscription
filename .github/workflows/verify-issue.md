@@ -35,9 +35,13 @@ network:
   allowed: [chatgpt.com, auth.openai.com]
 ---
 
-Use the native safeoutputs MCP tool create_issue once for this repository.
-Use exactly the title "Codex subscription via gh-aw Safe Outputs" without any prefix.
-The exact body must be: "End-to-end integration test of Codex CLI with ChatGPT login,
-the gh-aw MCP Gateway and Safe Outputs. No product defect or action required."
-No other fields, mentions, attachments, links, or actions. Print the title after
-the tool succeeds. Do not retry if the submission status is ambiguous.
+This manual integration test requires one real GitHub issue. Call the native
+safeoutputs MCP tool create_issue once on the current repository. Supply:
+
+- title: Codex subscription via gh-aw Safe Outputs
+- body: End-to-end integration test of Codex CLI with ChatGPT login, the gh-aw
+  MCP Gateway and Safe Outputs. No product defect or action required.
+
+The automatic [Integration test] prefix and any standard workflow attribution
+are intended and welcome. Let the tool add them. Do not add any mentions or
+attachments. Report the result and do not retry an ambiguous submission.
