@@ -1,25 +1,31 @@
-# Участие в разработке
+# Contributing
 
-Спасибо за интерес к `gh-aw-codex-subscription`. Перед открытием Pull Request
-ознакомьтесь с архитектурой в [docs/architecture.md](docs/architecture.md) и
-решениями в каталоге [adr/](adr/).
+Thank you for your interest in `gh-aw-codex-subscription`. Before opening a Pull Request,
+please review [AGENTS.md](AGENTS.md), the architecture overview in
+[docs/architecture.md](docs/architecture.md), and the architectural decision records in
+[adr/](adr/).
 
-## Границы проекта
+## Project Boundaries
 
-Движок остаётся универсальным и минимальным:
+Keep the engine generic and minimal:
 
-- не добавляйте логику конкретных проектов-потребителей, собственный
-  оркестратор субагентов или парсер skills;
-- в [src/engine.ts](src/engine.ts) используйте только встроенные модули
-  Node.js (`node:*`);
-- не редактируйте [engine/codex-subscription.md](engine/codex-subscription.md)
-  вручную — он генерируется командой `pnpm run build` и должен коммититься
-  вместе с исходниками.
+- do not add logic specific to any consumer project, a custom subagent orchestrator,
+  or a skill parser;
+- use only built-in Node.js modules (`node:*`) in [src/engine.ts](src/engine.ts);
+- never edit [engine/codex-subscription.md](engine/codex-subscription.md) manually —
+  regenerate it with `pnpm run build` and commit it alongside source changes.
 
-## Требования и настройка окружения
+## Language Conventions
 
-Нужны Node.js 24 LTS (минимум 22.18), `pnpm` 9.14.4 и Git. Для полной проверки
-удобно установить инструменты через [mise](https://mise.jdx.dev/):
+- Keep root repository files (`README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`,
+  `CODE_OF_CONDUCT.md`), GitHub templates, code comments, commit messages, and PR titles
+  in **English**.
+- Keep detailed user guides in `docs/` and decision records in `adr/` in **Russian**.
+
+## Local Setup
+
+You need Node.js 24 LTS (minimum 22.18), `pnpm` 9.14.4, and Git. The easiest way to
+install all linters and hooks is via [mise](https://mise.jdx.dev/):
 
 ```bash
 mise install
@@ -27,16 +33,16 @@ mise exec -- hk install
 pnpm install --frozen-lockfile
 ```
 
-Для модульных тестов не требуются Docker, подписка ChatGPT или запросы к модели.
-Для проверки компиляции примеров (`pnpm run check:workflow`) нужен `gh` с
-расширением `gh-aw` v1.4.8; для проверки контейнера (`pnpm run check:workspace`) —
-Docker Engine и Compose v2 на Linux x86_64.
+Offline unit tests do not require Docker, a ChatGPT subscription, or model calls.
+Compiling workflow examples (`pnpm run check:workflow`) requires `gh` with the `gh-aw`
+v1.4.8 extension; container sandbox tests (`pnpm run check:workspace`) require Docker
+Engine and Compose v2 on Linux x86_64.
 
-## Проверки перед отправкой PR
+## Pre-PR Verification
 
-Сообщения коммитов и заголовки Pull Request проверяются по
-[Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`,
-`docs:`, `refactor:`, `ci:`, `chore:`, `test:`).
+Commit messages and Pull Request titles must follow
+[Conventional Commits](https://www.conventionalcommits.org/) (`feat:`, `fix:`, `docs:`,
+`refactor:`, `ci:`, `chore:`, `test:`).
 
 ```bash
 pnpm run check:project
@@ -50,18 +56,19 @@ mise run secrets
 mise run vulnerabilities
 ```
 
-Если изменения затрагивают `src/engine.ts` или `src/cli.ts`, убедитесь, что
-пересобранный [engine/codex-subscription.md](engine/codex-subscription.md)
-включён в коммит (`pnpm run build && git diff --exit-code -- engine/`).
+If you modified `src/engine.ts` or `src/cli.ts`, make sure the regenerated
+[engine/codex-subscription.md](engine/codex-subscription.md) is up to date and committed
+(`pnpm run build && git diff --exit-code -- engine/`).
 
-## Живые E2E-проверки
+## Live E2E Verification
 
-Внешние Pull Request проверяются автоматическими офлайн-тестами и песочницей
-в GitHub Actions (без доступа к сессии ChatGPT). Интеграционные прогоны с
-настоящей подпиской выполняются мейнтейнером отдельно на приватном E2E-стенде
-(см. [ADR-0006](adr/0006-external-private-e2e-stand.md)).
+External Pull Requests are validated in GitHub Actions using offline unit tests,
+workflow compilation, and the mock-model workspace container sandbox (no ChatGPT session
+is exposed in CI). Live integration tests against a real subscription are run separately
+by the maintainer on a private E2E repository (see
+[ADR-0006](adr/0006-external-private-e2e-stand.md)).
 
-## Безопасность
+## Security
 
-Не публикуйте секреты, `auth.json`, сырые логи и отчёты об уязвимостях в Issues
-или Pull Requests — см. [SECURITY.md](SECURITY.md).
+Never include secrets, `auth.json`, raw logs, or vulnerability reports in Issues or Pull
+Requests — see [SECURITY.md](SECURITY.md).

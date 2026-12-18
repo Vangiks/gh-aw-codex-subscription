@@ -1,93 +1,97 @@
-# Разработка gh-aw-codex-subscription
+# Developing gh-aw-codex-subscription
 
-`gh-aw-codex-subscription` — универсальный custom engine и self-hosted JIT runner
-для GitHub Agentic Workflows (`gh-aw`), запускающий Codex CLI по сессии ChatGPT
-без ключей OpenAI API.
+## Project Overview
 
-Это инструкции для работы **над движком**, не промпт тестового проекта.
-Отвечай и веди документацию и ADR по-русски. Сообщения коммитов и заголовки PR
-оформляй по Conventional Commits (`pnpm run lint:commits`). Команды выполняй из
-корня репозитория. Перед изменениями проверяй `git status -sb`, перед
-публикацией — `git remote -v` и состав коммита. Не отправляй изменения в `main`
-без явного согласования.
+`gh-aw-codex-subscription` is a generic custom engine and ephemeral self-hosted JIT
+runner for GitHub Agentic Workflows (`gh-aw`) that runs Codex CLI using a persistent
+ChatGPT session without OpenAI API keys.
 
-## Куда смотреть перед изменениями
+These instructions apply to developing **the engine repository itself**, not consumer
+workflows. Keep detailed documentation in `docs/` and `adr/` in Russian; keep root
+repository files (`README.md`, `AGENTS.md`, `CONTRIBUTING.md`, `SECURITY.md`,
+`CODE_OF_CONDUCT.md`), GitHub templates, code comments, commit messages, and PR titles
+in English. Format commit messages and PR titles using Conventional Commits
+(`pnpm run lint:commits`). Run commands from the repository root. Check `git status -sb`
+before making changes, and check `git remote -v` and staged diffs before publishing. Do
+not push directly to `main` without explicit approval.
 
-Архитектура, обоснования ограничений и пользовательские руководства вынесены из
-этого файла. Перед правками читай релевантные ADR и документы:
+## Where to Look Before Making Changes
 
-| Область | Документ |
+Architecture, security rationale, and operational guides live outside this file. Read
+the relevant ADRs and docs before editing:
+
+| Area | Document |
 |---|---|
-| Карта файлов, топология контейнеров, сокеты и потоки данных | [docs/architecture.md](docs/architecture.md) |
-| Однофайловый CommonJS-движок и отказ от собственного оркестратора | [ADR-0001](adr/0001-single-file-engine-without-orchestrator.md) |
-| Одноразовый DinD JIT runner и блокировка тома сессии ChatGPT | [ADR-0002](adr/0002-ephemeral-dind-runner-and-session-lock.md) |
-| Инструменты только через HTTP-шлюз `gh-aw` и публикация Safe Outputs | [ADR-0003](adr/0003-gateway-only-mcp-and-safe-outputs.md) |
-| Верификация `CODEX_WORKSPACE`, PR `base.sha` и fallback `bubblewrap` | [ADR-0004](adr/0004-trusted-workspace-and-pr-base-instructions.md) |
-| Изолированный брокер чтения файлов и Git (`CODEX_SANDBOX: "read-only"`) | [ADR-0005](adr/0005-isolated-readonly-exec-sandbox-broker.md) |
-| Внешний приватный E2E-стенд и верификация по артефактам | [ADR-0006](adr/0006-external-private-e2e-stand.md) |
-| Установка, сборка образа, вход и подключение проектов-потребителей | [docs/installation.md](docs/installation.md) |
-| Параметры `engine.env`, режимы работы и компилируемые примеры | [docs/configuration.md](docs/configuration.md) |
+| File map, container topology, sockets, and data flows | [docs/architecture.md](docs/architecture.md) |
+| Single-file CommonJS engine without a custom orchestrator | [ADR-0001](adr/0001-single-file-engine-without-orchestrator.md) |
+| Ephemeral DinD JIT runner and ChatGPT session volume lock | [ADR-0002](adr/0002-ephemeral-dind-runner-and-session-lock.md) |
+| Gateway-only MCP tools and Safe Outputs publication | [ADR-0003](adr/0003-gateway-only-mcp-and-safe-outputs.md) |
+| `CODEX_WORKSPACE` verification, PR `base.sha`, and `bubblewrap` fallback | [ADR-0004](adr/0004-trusted-workspace-and-pr-base-instructions.md) |
+| Isolated read-only file/Git execution broker (`CODEX_SANDBOX: "read-only"`) | [ADR-0005](adr/0005-isolated-readonly-exec-sandbox-broker.md) |
+| External private E2E stand and artifact-based verification | [ADR-0006](adr/0006-external-private-e2e-stand.md) |
+| Installation, image build, login, and consumer onboarding | [docs/installation.md](docs/installation.md) |
+| `engine.env` options, modes, and compilable examples | [docs/configuration.md](docs/configuration.md) |
 
-## Инварианты разработки и безопасности
+## Development and Security Invariants
 
-- Не добавляй логику конкретных проектов-потребителей (включая AuraAssist),
-  собственный оркестратор субагентов или парсер skills.
-- В `src/engine.ts` используй только встроенные модули `node:*`. Не редактируй
-  `engine/codex-subscription.md` вручную: после правок движка или `src/cli.ts`
-  выполни `pnpm run build` **до тестов** и сохрани результат в том же коммите.
-- В `.github/workflows/` держи только CI и выпуск движка; тестовые skills и
-  живые workflow находятся в `Vangiks/gh-aw-codex-subscription-e2e`.
-- Сохраняй примеры в `docs/configuration.md` исполняемыми: их извлекает
-  `tests/workflow.ts`.
-- Не читай и не логируй `auth.json`, JIT-конфиг, заголовки MCP и токены; не
-  запрашивай у пользователя одноразовый код или файл сессии; не коммить `.build`,
-  `.env` и `~/.codex`.
-- Не используй `docker compose down -v` и `docker compose up`; не обходи
-  проверки workspace и песочницы через `--trust`, локальный shell в контейнере
-  сессии, hooks или плагины.
-- При обновлении Codex CLI согласованно обновляй версии и контрольные суммы и
-  перепроверяй вход по ссылке, fallback `bubblewrap` и передачу `$skill` в
+- Do not add logic specific to any consumer project, a custom subagent orchestrator,
+  or a skill parser.
+- Use only built-in `node:*` modules in `src/engine.ts`. Never edit
+  `engine/codex-subscription.md` by hand: after editing the engine or `src/cli.ts`,
+  run `pnpm run build` **before tests** and commit the regenerated file together.
+- Keep only engine CI and release workflows in `.github/workflows/`; test skills and
+  live integration workflows belong in `Vangiks/gh-aw-codex-subscription-e2e`.
+- Keep workflow examples in `docs/configuration.md` compilable: `tests/workflow.ts`
+  extracts and validates them with `gh aw compile --strict`.
+- Never read or log `auth.json`, JIT configs, MCP gateway headers, or tokens; never
+  ask the user for a one-time login code or session file; never commit `.build`,
+  `.env`, or `~/.codex`.
+- Never run `docker compose down -v` or `docker compose up`; never bypass workspace
+  or sandbox checks via `--trust`, a local shell inside the session container, hooks,
+  or plugins.
+- When upgrading Codex CLI, update versions and SHA-256 checksums consistently and
+  re-verify browser login, the `bubblewrap` fallback, and `$skill` propagation in
   `multi_agent_v1` / `multi_agent_v2`.
 
-## Первый запуск
+## First-Time Setup
 
-Node.js 24 LTS (минимум 22.18), pnpm 9.14.4, Git. Для интеграции — `gh`,
-`gh-aw` v1.4.8, Docker Engine и Compose v2 на Linux x86_64.
+Node.js 24 LTS (minimum 22.18), pnpm 9.14.4, and Git. Integration checks additionally
+require `gh`, `gh-aw` v1.4.8, and Docker Engine with Compose v2 on Linux x86_64.
 
 ```bash
-mise install               # или вручную Node.js 24 + corepack enable pnpm
-mise exec -- hk install    # локальные git-хуки pre-commit, commit-msg, pre-push
+mise install               # or install Node.js 24 + corepack enable pnpm manually
+mise exec -- hk install    # install local pre-commit, commit-msg, and pre-push hooks
 pnpm install --frozen-lockfile
-gh auth status --hostname github.com
-gh aw version              # если нет: gh extension install github/gh-aw --pin v1.4.8
-pnpm run setup             # сборка движка и локального Docker-образа
-pnpm run doctor            # проверка Docker, gh и ChatGPT без запроса к модели
+gh auth status --active --hostname github.com
+gh aw version              # if missing: gh extension install github/gh-aw --pin v1.4.8
+pnpm run setup             # build the engine and local Docker image
+pnpm run doctor            # check Docker, gh, and ChatGPT login without model calls
 ```
 
-Для локальных тестов вход не нужен. При отсутствии сессии пользователь сам
-выполняет `pnpm run login` (или `pnpm run login --device-auth` на VPS) и
-повторяет `pnpm run doctor`.
+Local unit tests do not require authentication. If no session exists, the user runs
+`pnpm run login` (or `pnpm run login --device-auth` on a VPS) themselves and re-runs
+`pnpm run doctor`.
 
-## Команды разработки и проверок
+## Development and Verification Commands
 
-| Команда | Назначение |
+| Command | Purpose |
 |---|---|
-| `pnpm run build` | Сгенерировать `engine/codex-subscription.md` из исходников |
-| `pnpm run format` | Отформатировать код через `oxfmt` |
-| `pnpm run check:project` | `format:check`, `lint`, `typecheck`, `build` и модульные тесты `pnpm test` |
-| `pnpm run check` | `check:project` и проверка последнего коммита `lint:commits` |
-| `pnpm run check:workflow` | Скомпилировать примеры из `docs/configuration.md` через `gh aw compile --strict` |
-| `pnpm run check:workspace` | Реальный Codex CLI в Docker с локальной заглушкой модели (нужен `setup`) |
-| `pnpm run setup` | Пересобрать образ после правок `Dockerfile`, `entrypoint.sh`, контейнерного кода или CLI |
-| `mise run agents` | Проверка инструкций агентов (`agnix --strict`) |
-| `mise run markdown` | Проверка Markdown (`rumdl`) |
-| `mise run shell` | Проверка `entrypoint.sh` (`shellcheck`) |
-| `mise run docker` | Проверка `Dockerfile` (`hadolint`) и `docker-compose.yaml` |
-| `mise run actions-security` | Проверка `.github/workflows/*.yml` (`gh aw lint --shellcheck`) |
-| `mise run secrets` | Поиск секретов в рабочей копии (`betterleaks`) |
-| `mise run vulnerabilities` | Проверка зависимостей (`osv-scanner`) |
+| `pnpm run build` | Generate `engine/codex-subscription.md` from source |
+| `pnpm run format` | Format files with `oxfmt` |
+| `pnpm run check:project` | Run `format:check`, `lint`, `typecheck`, `build`, and unit tests (`pnpm test`) |
+| `pnpm run check` | Run `check:project` plus `lint:commits` on the latest commit |
+| `pnpm run check:workflow` | Compile examples from `docs/configuration.md` with `gh aw compile --strict` |
+| `pnpm run check:workspace` | Run real Codex CLI in Docker against a local mock model (requires `setup`) |
+| `pnpm run setup` | Rebuild the Docker image after `Dockerfile`, `entrypoint.sh`, container, or CLI edits |
+| `mise run agents` | Validate agent instruction files (`agnix --strict`) |
+| `mise run markdown` | Lint Markdown files (`rumdl`) |
+| `mise run shell` | Lint `entrypoint.sh` (`shellcheck`) |
+| `mise run docker` | Lint `Dockerfile` (`hadolint`) and validate `docker-compose.yaml` |
+| `mise run actions-security` | Lint `.github/workflows/*.yml` (`gh aw lint --shellcheck`) |
+| `mise run secrets` | Scan the working tree for secrets (`betterleaks`) |
+| `mise run vulnerabilities` | Audit dependencies in `pnpm-lock.yaml` (`osv-scanner`) |
 
-Обычный набор перед коммитом:
+Standard pre-commit verification set:
 
 ```bash
 pnpm run check:project
@@ -98,48 +102,47 @@ git diff --check
 git status -sb
 ```
 
-- Для правок workspace, авторизации, skills и делегирования дополнительно
-  запусти `pnpm run check:workspace` (без сети и без тома сессии).
-- После подготовки коммита проверь `git diff --cached --check`,
-  `git diff --cached --stat`, а в чистом checkout после сборки —
-  `git diff --exit-code -- engine/`.
-- Для диагностики вложенного Docker только на выделенной VM:
+- For changes affecting workspace discovery, authentication, skills, or delegation,
+  also run `pnpm run check:workspace` (offline, without mounting the session volume).
+- After staging a commit, verify `git diff --cached --check`, `git diff --cached --stat`,
+  and in a clean checkout after building, `git diff --exit-code -- engine/`.
+- To diagnose nested Docker on a dedicated VM only:
   `docker compose run --rm -T runner check-docker`.
 
-## Живые проверки: только по запросу
+## Live Checks: On Request Only
 
-Реальные вызовы расходуют лимит подписки. Для короткой проверки авторизации
-есть `pnpm run doctor --live`. `pnpm preview docs/workflows/repository-review.md`
-(с `--stdin` для данных) отправляет только промпт без checkout, AWF, MCP и Safe
-Outputs; не передавай туда секреты.
+Live model calls consume subscription quota. For a minimal login check, use
+`pnpm run doctor --live`. `pnpm preview docs/workflows/repository-review.md` (with
+`--stdin` for input data) sends only the prompt without checkout, AWF, MCP, or Safe
+Outputs; never pass secrets to it.
 
-### E2E-стенд для локальных изменений
+### Private E2E Stand for Local Changes
 
 ```bash
-pnpm e2e init Vangiks/gh-aw-codex-subscription-e2e  # один раз, сохраняет .build/e2e.json
-pnpm e2e test workspace                             # собрать локальные правки, обновить стенд и прогнать
+pnpm e2e init Vangiks/gh-aw-codex-subscription-e2e  # once; writes .build/e2e.json
+pnpm e2e test workspace                             # build local changes, sync stand, and run
 ```
 
-`sync` и `test` берут **текущие локальные исходники (включая незакоммиченные)**
-и могут создать коммит в `main` стенда — не запускай их для непроверенного кода
-и не редактируй `.lock.yml` вручную.
+`sync` and `test` build from **current local sources (including uncommitted changes)**
+and may commit to `main` of the E2E stand — never run them on unverified code and never
+edit `.lock.yml` files by hand.
 
-| Команда | Когда нужна |
+| Command | When to use |
 |---|---|
-| `pnpm e2e sync` | Собрать и обновить стенд без запуска модели |
-| `pnpm e2e run workspace` | Повторить уже опубликованный сценарий без синхронизации |
-| `pnpm e2e verify RUN_ID` | Сверить артефакты завершённого запуска без нового вызова модели |
-| `pnpm e2e test session` | Подписка и один `noop` |
-| `pnpm e2e test workspace` | Корневые инструкции, два skill и делегирование субагентам |
-| `pnpm e2e test sandbox` | Чтение файлов (`rg`, `cat`, `find`) и Git в `codex-exec-server` |
-| `pnpm e2e test github-mcp` | Чтение тестового файла через GitHub MCP |
-| `pnpm e2e test delegation` | Два чтения тестового файла и объединённый результат |
-| `pnpm e2e test --all` | Пять сценариев последовательно без создания Issues |
-| `pnpm e2e test issue` | Создать настоящую Issue на стенде (только с отдельного разрешения) |
+| `pnpm e2e sync` | Build and update the stand without invoking a model |
+| `pnpm e2e run workspace` | Re-run an already synced scenario without syncing |
+| `pnpm e2e verify RUN_ID` | Verify artifacts from a completed run without calling a model |
+| `pnpm e2e test session` | Verify subscription login and a single `noop` |
+| `pnpm e2e test workspace` | Verify root instructions, two skills, and subagent delegation |
+| `pnpm e2e test sandbox` | Verify read-only file (`rg`, `cat`, `find`) and Git commands in `codex-exec-server` |
+| `pnpm e2e test github-mcp` | Verify reading the fixture file via GitHub MCP |
+| `pnpm e2e test delegation` | Verify two fixture reads and merged output |
+| `pnpm e2e test --all` | Run all five non-issue scenarios sequentially |
+| `pnpm e2e test issue` | Create a real Issue on the stand (requires explicit permission) |
 
-`run` и `test` сами поднимают одноразовый runner. Не запускай параллельно
-`pnpm start` или второй тест на одном томе `session`. При ошибке не повторяй
-публикацию вслепую — сними диагностику:
+`run` and `test` launch an ephemeral runner automatically. Never run `pnpm start` or a
+second E2E test concurrently against the same `session` volume. On failure, do not retry
+blindly — collect diagnostics first:
 
 ```bash
 repo=Vangiks/gh-aw-codex-subscription-e2e
@@ -149,11 +152,11 @@ pnpm e2e verify RUN_ID
 gh api "repos/$repo/actions/runners" --jq '.runners[] | [.name,.status,.busy]'
 ```
 
-Проверяй конкретный SHA, итог workflow, `safeoutputs.jsonl` и вызовы из файла
-`rpc-messages.jsonl` (каталог `mcp-logs` артефакта `agent`): зелёный job `agent`
-или текст модели сами по себе успех не доказывают. Не публикуй сырые логи и
-артефакты; в отчёте разделяй офлайн-проверки, реальные запуски и непроверенные
-предположения.
+Always verify the exact commit SHA, workflow conclusion, `safeoutputs.jsonl`, and actual
+tool calls in `rpc-messages.jsonl` (under `mcp-logs` in the `agent` artifact): a green
+`agent` job or model text alone does not prove success. Never publish raw logs or
+artifacts; keep offline checks, live runs, and unverified assumptions clearly separated
+in reports.
 
-Подключение и запуск на обычном проекте-потребителе (только по согласованию)
-описаны в [docs/installation.md](docs/installation.md).
+Connecting and running against a regular consumer repository (only when explicitly
+agreed) is documented in [docs/installation.md](docs/installation.md).
