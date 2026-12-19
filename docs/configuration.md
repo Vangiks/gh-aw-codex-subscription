@@ -249,6 +249,26 @@ sandbox:
 Подмена, добавление или удаление `AGENTS.override.md`, `.agents` или `.codex`
 внутри PR не влияет на инструкции агента.
 
+### Дневной лимит AI Credits в `gh-aw`
+
+В `gh-aw` v1.4.8 по умолчанию действует суточный guardrail
+`GH_AW_DEFAULT_MAX_DAILY_AI_CREDITS` (`5000`). Поскольку сессия ChatGPT ходит
+на `chatgpt.com` напрямую (без API-key прокси AWF), учётный файл
+`token_usage.jsonl` остаётся пустым, и `gh-aw` консервативно начисляет по
+`1000` условных AI Credits за каждый запуск — после 5 запусков за 24 часа
+задание `agent` начинает пропускаться (`skipped`). Это внутренний предохранитель
+`gh-aw`, а не биллинг провайдера. Чтобы поднять суточный порог для своего
+репозитория, задайте переменную GitHub Actions:
+
+```bash
+gh variable set GH_AW_DEFAULT_MAX_DAILY_AI_CREDITS --body 100000 -R OWNER/REPO
+```
+
+Служебные задания `gh-aw` (`pre_activation`, `activation`, `safe_outputs`,
+`conclusion`) лучше оставлять на стандартном `ubuntu-slim` (не переносить их
+через `runs-on-slim` на `codex-subscription`), чтобы том с сессией ChatGPT
+монтировался только в единственное задание `agent`.
+
 ## Локальные команды
 
 | Команда | Что проверяет |
