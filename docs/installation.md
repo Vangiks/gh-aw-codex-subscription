@@ -41,7 +41,7 @@ pnpm run doctor
 
 ```yaml
 imports:
-  - Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.1.0 # x-release-please-version
+  - Vangiks/gh-aw-codex-subscription/engine/codex-subscription.md@v0.2.0 # x-release-please-version
 engine:
   id: codex-subscription
 ```
